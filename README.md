@@ -261,7 +261,7 @@ await sb.commit();                                        // or: await sb.kill()
 | `env` | Extra environment variables merged on top of the sandbox's clean base env. Keys must be valid POSIX variable names. Host env is never inherited. |
 | `volumes` | Mount host directories into the sandbox (per run). Each entry: `{ hostPath, sandboxPath, readOnly? }`. `sandboxPath` must be relative. On Linux the host path is bind-mounted at `sandboxPath` inside the workspace. On macOS the host directory is linked at `sandboxPath` (symlink) and the host path is also allowlisted; `readOnly` controls write access. |
 | `secrets` | Secret names to inject from the daemon's secrets provider (per run). Each name becomes `SANDBOX_SECRET_<NAME>` in the sandbox env. Values are redacted to `***` in stdout/stderr. |
-| `networkAllow` | Allowed outbound targets as `host:port` (per run). Empty means deny all. Enforced by Seatbelt on macOS; Linux has no outbound path regardless. |
+| `networkAllow` | Allowed outbound targets as `host:port` (per run). Empty means deny all. Enforced by Seatbelt on macOS; Linux has no outbound path regardless. On macOS, Seatbelt only accepts `*` or `localhost` as the host; loopback IPs are normalized to `localhost`, and other hosts/IPs are ignored with a warning. |
 | `endpoint` | `unix:///path` or `tcp://127.0.0.1:port`. |
 | `socketPath` | Alias that becomes `unix://` + path. |
 | `token` | Shared token for TCP endpoints. Falls back to `SANDBOX_ENGINE_TOKEN`. |

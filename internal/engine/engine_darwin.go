@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -312,7 +314,7 @@ func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key st
 		}
 	}
 	home, _ := os.UserHomeDir()
-	profile := darwinProfile(s.work, s.scratch, rt.Prefix, home, k.Volumes, k.NetworkAllow)
+	profile, netWarnings := darwinProfile(s.work, s.scratch, rt.Prefix, home, k.Volumes, k.NetworkAllow)
 
 	args := append([]string{"-p", profile, rt.Real}, rt.Args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
@@ -320,7 +322,7 @@ func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key st
 	cmd.Env = mergeRuntimeEnv(mergeRuntimeEnv(runtimeEnv(rt, s.work, s.scratch), resolveSecretEnv(k.Secrets, e.opts.SecretsProvider, e.opts.SecretsFile)), k.Env)
 	cmd.SysProcAttr = darwinSysProcAttr()
 
-	warnings := []string{darwinSeatbeltWarning}
+	warnings := append([]string{darwinSeatbeltWarning}, netWarnings...)
 	w, err := newWarmWorker(cmd, nil, warnings)
 	if err != nil {
 		return nil, NewError(protocol.CodeSetup, "start sandbox-exec: %v", err)
@@ -328,7 +330,7 @@ func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key st
 	return w, nil
 }
 
-func darwinProfile(work, scratch, runtimeRoot, home string, volumes []protocol.Volume, networkAllow []string) string {
+func darwinProfile(work, scratch, runtimeRoot, home string, volumes []protocol.Volume, networkAllow []string) (string, []string) {
 	var b strings.Builder
 	q := func(p string) string { return sbplQuote(p) }
 	b.WriteString("(version 1)\n")
@@ -379,17 +381,59 @@ func darwinProfile(work, scratch, runtimeRoot, home string, volumes []protocol.V
 	}
 	writeSB.WriteString("(literal \"/dev/null\"))\n")
 	b.WriteString(writeSB.String())
-	if len(networkAllow) == 0 {
+	// Normalize networkAllow entries for Seatbelt, which only accepts "*" or
+	// "localhost" as the host in a network address. Loopback IPs become
+	// "localhost"; anything else is dropped with a warning instead of crashing.
+	var validNet []string
+	var warnings []string
+	for _, target := range networkAllow {
+		host, port, ok := splitHostPort(target)
+		if !ok {
+			warnings = append(warnings, "networkAllow entry "+strconv.Quote(target)+" is malformed and was ignored")
+			continue
+		}
+		switch {
+		case host == "*" || host == "localhost":
+			validNet = append(validNet, target)
+		case isLoopbackIP(host):
+			validNet = append(validNet, "localhost"+portSuffix(port))
+		default:
+			warnings = append(warnings, "networkAllow entry "+strconv.Quote(target)+" uses a host or IP that macOS Seatbelt cannot express; only *, localhost, or loopback IPs are supported. Entry ignored.")
+		}
+	}
+	if len(validNet) == 0 {
 		b.WriteString("(deny network*)\n")
 	} else {
-		for _, target := range networkAllow {
+		for _, target := range validNet {
 			b.WriteString("(allow network-outbound (remote tcp \"" + target + "\"))\n")
 			b.WriteString("(allow network-outbound (remote udp \"" + target + "\"))\n")
 		}
 		b.WriteString("(allow network* (local ip))\n")
 		b.WriteString("(deny network*)\n")
 	}
-	return b.String()
+	return b.String(), warnings
+}
+
+func splitHostPort(target string) (string, string, bool) {
+	if h, p, err := net.SplitHostPort(target); err == nil {
+		return h, p, true
+	}
+	if strings.Contains(target, ":") {
+		return "", "", false
+	}
+	return target, "", true
+}
+
+func portSuffix(port string) string {
+	if port == "" {
+		return ""
+	}
+	return ":" + port
+}
+
+func isLoopbackIP(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func sbplQuote(s string) string {
