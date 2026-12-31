@@ -222,7 +222,7 @@ console.log('spawn_pipe_error=' + (sp.error ? sp.error.code : 'none'));
 // 10. networkAllow field is accepted.
 {
   const sb = new Sandbox({ ...base, runtime: "bash" });
-  const r = await sb.run("echo net-allow-ok", { networkAllow: ["127.0.0.1:80"], timeoutMs: 5000 });
+  const r = await sb.run("echo net-allow-ok", { networkAllow: ["localhost:80"], timeoutMs: 5000 });
   assert.equal(r.exitCode, 0, r.stderr);
   assert.equal(r.stdout.trim(), "net-allow-ok");
   await sb.kill();
