@@ -289,3 +289,113 @@ func TestSafeRelPath(t *testing.T) {
 		t.Errorf("safeRelPath(a/b.txt) = %q, %v", got, err)
 	}
 }
+
+func TestValidateVolumes(t *testing.T) {
+	cases := []struct {
+		name string
+		vol  protocol.Volume
+		bad  bool
+	}{
+		{"valid relative", protocol.Volume{HostPath: "/tmp/h", SandboxPath: "vol"}, false},
+		{"empty hostPath", protocol.Volume{HostPath: "", SandboxPath: "vol"}, true},
+		{"empty sandboxPath", protocol.Volume{HostPath: "/tmp/h", SandboxPath: ""}, true},
+		{"absolute sandboxPath", protocol.Volume{HostPath: "/tmp/h", SandboxPath: "/vol"}, filepath.IsAbs("/vol")},
+		{"escape sandboxPath", protocol.Volume{HostPath: "/tmp/h", SandboxPath: "../x"}, true},
+	}
+	for _, c := range cases {
+		err := validateVolumes([]protocol.Volume{c.vol})
+		if c.bad && err == nil {
+			t.Errorf("%s: expected error", c.name)
+		}
+		if !c.bad && err != nil {
+			t.Errorf("%s: unexpected error %v", c.name, err)
+		}
+	}
+	if err := validateVolumes(nil); err != nil {
+		t.Errorf("nil volumes: %v", err)
+	}
+}
+
+func TestValidateSecrets(t *testing.T) {
+	if err := validateSecrets([]string{"API_KEY", "DB_PASS"}); err != nil {
+		t.Errorf("valid secrets: %v", err)
+	}
+	if err := validateSecrets(nil); err != nil {
+		t.Errorf("nil secrets: %v", err)
+	}
+	tooMany := make([]string, 33)
+	for i := range tooMany {
+		tooMany[i] = "S"
+	}
+	if err := validateSecrets(tooMany); err == nil {
+		t.Error("expected error for too many secrets")
+	}
+	if err := validateSecrets([]string{"bad-name"}); err == nil {
+		t.Error("expected error for invalid secret name")
+	}
+}
+
+func TestResolveSecretEnv(t *testing.T) {
+	t.Setenv("SANDBOX_SECRET_FOO", "bar-value")
+	t.Setenv("SANDBOX_SECRET_EMPTY", "")
+	got := resolveSecretEnv([]string{"FOO", "MISSING", "EMPTY"}, EnvSecretsProvider{}, "")
+	if got == nil {
+		t.Fatal("expected non-nil map")
+	}
+	if got["SANDBOX_SECRET_FOO"] != "bar-value" {
+		t.Errorf("FOO = %q, want bar-value", got["SANDBOX_SECRET_FOO"])
+	}
+	if _, ok := got["SANDBOX_SECRET_MISSING"]; ok {
+		t.Error("missing secret should be skipped")
+	}
+	if _, ok := got["SANDBOX_SECRET_EMPTY"]; ok {
+		t.Error("empty secret value should be skipped")
+	}
+	if got2 := resolveSecretEnv(nil, nil, ""); got2 != nil {
+		t.Errorf("nil names should return nil, got %v", got2)
+	}
+}
+
+func TestRedactSecrets(t *testing.T) {
+	if got := redactSecrets("token=secret123 and secret123", []string{"secret123"}); got != "token=*** and ***" {
+		t.Errorf("redactSecrets = %q", got)
+	}
+	if got := redactSecrets("no secrets here", nil); got != "no secrets here" {
+		t.Errorf("redactSecrets nil = %q", got)
+	}
+	if got := redactSecrets("empty", []string{""}); got != "empty" {
+		t.Errorf("redactSecrets empty val = %q", got)
+	}
+}
+
+func TestRedactSecretsInOutcome(t *testing.T) {
+	t.Setenv("SANDBOX_SECRET_TOK", "shh")
+	outcome := workerOutcome{stdout: "out shh", stderr: "err shh"}
+	redactSecretsInOutcome(&outcome, []string{"TOK"}, nil, "")
+	if outcome.stdout != "out ***" || outcome.stderr != "err ***" {
+		t.Errorf("outcome = %+v", outcome)
+	}
+	// no secrets -> unchanged
+	o2 := workerOutcome{stdout: "hi", stderr: "ho"}
+	redactSecretsInOutcome(&o2, nil, nil, "")
+	if o2.stdout != "hi" || o2.stderr != "ho" {
+		t.Errorf("outcome2 = %+v", o2)
+	}
+}
+
+func TestFilterVolumeChanges(t *testing.T) {
+	changes := []rawChange{
+		{Path: "vol/hello.txt", Change: "added"},
+		{Path: "vol", Change: "added", Kind: "symlink"},
+		{Path: "other.txt", Change: "modified"},
+		{Path: "vol/sub/x", Change: "added"},
+	}
+	vols := []protocol.Volume{{HostPath: "/h", SandboxPath: "vol"}}
+	got := filterVolumeChanges(changes, vols)
+	if len(got) != 1 || got[0].Path != "other.txt" {
+		t.Errorf("filtered = %+v", got)
+	}
+	if got2 := filterVolumeChanges(changes, nil); len(got2) != len(changes) {
+		t.Errorf("nil volumes should pass through")
+	}
+}

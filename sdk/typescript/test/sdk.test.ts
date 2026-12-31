@@ -230,8 +230,102 @@ test("maps daemon errors to SandboxError", async () => {
   }
 });
 
-test(
-  "maps Windows drive and WSL UNC workspace paths for a WSL2 daemon",
+test("forwards volumes, secrets, and networkAllow in run payload", async () => {
+  const mock = await startMock((req) => {
+    if (req.op === "RUN") {
+      return ok(req, {
+        sandboxId: "sb_vol",
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+        durationMs: 1,
+        timedOut: false,
+        truncated: false,
+        warmHit: false,
+        warnings: [],
+        fileDiffs: [],
+      });
+    }
+    if (req.op === "KILL") {
+      return ok(req, { sandboxId: "sb_vol", killed: true });
+    }
+    throw new Error(`unexpected op ${req.op}`);
+  });
+
+  try {
+    const sb = new Sandbox({ workspace: "/tmp/ws", endpoint: mock.endpoint });
+    await sb.run("echo hi", {
+      volumes: [{ hostPath: "/host/dir", sandboxPath: "vol", readOnly: false }],
+      secrets: ["API_KEY"],
+      networkAllow: ["example.com:443"],
+    });
+    await sb.kill();
+    const p = mock.requests[0].payload as Record<string, unknown>;
+    assert.deepEqual(p.volumes, [{ hostPath: "/host/dir", sandboxPath: "vol", readOnly: false }]);
+    assert.deepEqual(p.secrets, ["API_KEY"]);
+    assert.deepEqual(p.networkAllow, ["example.com:443"]);
+  } finally {
+    await mock.close();
+  }
+});
+
+test("runStream accumulates output, fires callbacks, and forwards options", async () => {
+  const server = net.createServer((socket) => {
+    socket.on("error", () => {});
+    let buffer = Buffer.alloc(0);
+    socket.on("data", (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (buffer.length < 4) return;
+      const length = buffer.readUInt32BE(0);
+      if (buffer.length < 4 + length) return;
+      const req = JSON.parse(buffer.subarray(4, 4 + length).toString("utf8"));
+      buffer = buffer.subarray(4 + length);
+      const p = req.payload as Record<string, unknown>;
+      assert.deepEqual(p.volumes, [{ hostPath: "/h", sandboxPath: "v" }]);
+      assert.deepEqual(p.secrets, ["S"]);
+      assert.deepEqual(p.networkAllow, ["h:80"]);
+      // send stdout, stderr, done frames
+      const writeFrame = (obj: unknown) => {
+        const body = Buffer.from(JSON.stringify({ reqId: req.reqId, ok: true, payload: obj }), "utf8");
+        const head = Buffer.allocUnsafe(4);
+        head.writeUInt32BE(body.length, 0);
+        socket.write(Buffer.concat([head, body]));
+      };
+      writeFrame({ type: "stdout", data: "out1" });
+      writeFrame({ type: "stderr", data: "err1" });
+      writeFrame({ type: "stdout", data: "out2" });
+      writeFrame({ type: "done", sandboxId: "sb_stream", exitCode: 0, durationMs: 5, timedOut: false, truncated: false, warmHit: true, warnings: [], fileDiffs: [] });
+      socket.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("no port");
+  const endpoint = `tcp://127.0.0.1:${address.port}`;
+
+  try {
+    const sb = new Sandbox({ workspace: "/tmp/ws", endpoint });
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    const result = await sb.runStream("echo hi", {
+      volumes: [{ hostPath: "/h", sandboxPath: "v" }],
+      secrets: ["S"],
+      networkAllow: ["h:80"],
+      onStdout: (d) => stdoutChunks.push(d),
+      onStderr: (d) => stderrChunks.push(d),
+    });
+    assert.equal(result.stdout, "out1out2");
+    assert.equal(result.stderr, "err1");
+    assert.deepEqual(stdoutChunks, ["out1", "out2"]);
+    assert.deepEqual(stderrChunks, ["err1"]);
+    assert.equal(result.sandboxId, "sb_stream");
+    assert.equal(result.warmHit, true);
+  } finally {
+    server.close();
+  }
+});
+
+test("maps Windows drive and WSL UNC workspace paths for a WSL2 daemon",
   { skip: process.platform !== "win32" },
   async () => {
     const mock = await startMock((req) => {

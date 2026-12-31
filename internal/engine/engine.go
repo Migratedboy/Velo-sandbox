@@ -307,3 +307,34 @@ func appendWarning(warnings []string, msg string) []string {
 	}
 	return append(warnings, msg)
 }
+
+func filterVolumeChanges(changes []rawChange, volumes []protocol.Volume) []rawChange {
+	if len(volumes) == 0 {
+		return changes
+	}
+	prefixes := make([]string, 0, len(volumes))
+	for _, v := range volumes {
+		sp := filepath.ToSlash(filepath.Clean(v.SandboxPath))
+		if sp == "." || sp == "" {
+			continue
+		}
+		prefixes = append(prefixes, sp)
+	}
+	if len(prefixes) == 0 {
+		return changes
+	}
+	out := make([]rawChange, 0, len(changes))
+	for _, c := range changes {
+		excluded := false
+		for _, prefix := range prefixes {
+			if c.Path == prefix || strings.HasPrefix(c.Path, prefix+"/") {
+				excluded = true
+				break
+			}
+		}
+		if !excluded {
+			out = append(out, c)
+		}
+	}
+	return out
+}

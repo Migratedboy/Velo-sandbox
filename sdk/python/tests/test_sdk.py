@@ -262,6 +262,95 @@ class SandboxTests(unittest.TestCase):
         self.assertIsNone(sb.id)
         self.assertEqual([r["op"] for r in daemon.requests], ["RUN", "KILL"])
 
+    def test_run_forwards_volumes_secrets_network_allow(self) -> None:
+        def handler(req: dict[str, Any]) -> dict[str, Any]:
+            op = req["op"]
+            payload = req.get("payload") or {}
+            if op == "RUN":
+                return ok(req, {"sandboxId": "sb-vol", "stdout": "", "stderr": "", "exitCode": 0, "fileDiffs": []})
+            if op == "KILL":
+                return ok(req, {"sandboxId": payload["sandboxId"], "killed": True})
+            raise AssertionError(f"unexpected op {op}")
+
+        daemon = MockDaemon(handler)
+        self.addCleanup(daemon.close)
+        sb = Sandbox(endpoint=daemon.endpoint, workspace="/tmp/ws", runtime="bash")
+        sb.run(
+            "echo hi",
+            volumes=[{"hostPath": "/host/dir", "sandboxPath": "vol", "readOnly": False}],
+            secrets=["API_KEY"],
+            network_allow=["example.com:443"],
+        )
+        payload = daemon.requests[0]["payload"]
+        self.assertEqual(payload["volumes"], [{"hostPath": "/host/dir", "sandboxPath": "vol", "readOnly": False}])
+        self.assertEqual(payload["secrets"], ["API_KEY"])
+        self.assertEqual(payload["networkAllow"], ["example.com:443"])
+        sb.kill()
+
+    def test_run_stream_accumulates_and_callbacks(self) -> None:
+        # Inline streaming mock: sends stdout, stderr, stdout, then done.
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        captured: list[dict[str, Any]] = []
+
+        def serve() -> None:
+            conn, _ = server.accept()
+            with conn:
+                conn.settimeout(2)
+                length = struct.unpack(">I", _recv_exact(conn, 4))[0]
+                request = json.loads(_recv_exact(conn, length).decode("utf-8"))
+                captured.append(request)
+                payload = request["payload"]
+                self.assertEqual(payload["volumes"], [{"hostPath": "/h", "sandboxPath": "v"}])
+                self.assertEqual(payload["secrets"], ["S"])
+                self.assertEqual(payload["networkAllow"], ["h:80"])
+                req_id = request["reqId"]
+
+                def send(obj: dict[str, Any]) -> None:
+                    body = json.dumps({"reqId": req_id, "ok": True, "payload": obj}).encode("utf-8")
+                    conn.sendall(struct.pack(">I", len(body)) + body)
+
+                send({"type": "stdout", "data": "out1"})
+                send({"type": "stderr", "data": "err1"})
+                send({"type": "stdout", "data": "out2"})
+                send({
+                    "type": "done",
+                    "sandboxId": "sb-stream",
+                    "exitCode": 0,
+                    "durationMs": 5,
+                    "timedOut": False,
+                    "truncated": False,
+                    "warmHit": True,
+                    "warnings": [],
+                    "fileDiffs": [],
+                })
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.close(), thread.join(timeout=2)))
+
+        sb = Sandbox(endpoint=f"tcp://127.0.0.1:{port}", workspace="/tmp/ws", runtime="bash")
+        stdout_chunks: list[str] = []
+        stderr_chunks: list[str] = []
+        result = sb.run_stream(
+            "echo hi",
+            volumes=[{"hostPath": "/h", "sandboxPath": "v"}],
+            secrets=["S"],
+            network_allow=["h:80"],
+            on_stdout=stdout_chunks.append,
+            on_stderr=stderr_chunks.append,
+        )
+        thread.join(timeout=2)
+        self.assertEqual(result.stdout, "out1out2")
+        self.assertEqual(result.stderr, "err1")
+        self.assertEqual(stdout_chunks, ["out1", "out2"])
+        self.assertEqual(stderr_chunks, ["err1"])
+        self.assertEqual(result.sandbox_id, "sb-stream")
+        self.assertTrue(result.warm_hit)
+
     def test_windows_path_mapping(self) -> None:
         self.assertEqual(normalize_workspace(r"D:\new project", "auto", platform="win32"), "/mnt/d/new project")
         self.assertEqual(normalize_workspace(r"d:\a\b\c.txt", "windows", platform="win32"), "/mnt/d/a/b/c.txt")
