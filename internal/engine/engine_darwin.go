@@ -231,6 +231,7 @@ func (s *darwinSession) shutdownLocked() {
 }
 
 func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key string, onChunk func(stream, data string)) (protocol.RunResult, error) {
+	rt, _ := resolveRuntime(p.Runtime)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -241,13 +242,23 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 	}
 
 	started := time.Now()
-	w := s.pool.Acquire(key)
-	warmHit := w != nil
-	if w == nil {
+	var w *warmWorker
+	warmHit := false
+	if rt.FileBased {
 		var err error
 		w, err = s.engine.spawnDarwin(ctx, s, key)
 		if err != nil {
 			return protocol.RunResult{}, err
+		}
+	} else {
+		w = s.pool.Acquire(key)
+		warmHit = w != nil
+		if w == nil {
+			var err error
+			w, err = s.engine.spawnDarwin(ctx, s, key)
+			if err != nil {
+				return protocol.RunResult{}, err
+			}
 		}
 	}
 	warnings := append([]string(nil), w.warnings...)
@@ -255,6 +266,9 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 	s.volumes = p.Volumes
 	redactSecretsInOutcome(&outcome, p.Secrets, s.engine.opts.SecretsProvider, s.engine.opts.SecretsFile)
 	elapsed := time.Since(started)
+	if rt.FileBased {
+		w.killAndWait()
+	}
 	if outcome.err != nil {
 		return protocol.RunResult{}, outcome.err
 	}
@@ -265,7 +279,9 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 	}
 	changes = filterVolumeChanges(changes, s.volumes)
 	diffs := materializeDiffs(changes)
-	s.pool.Replenish(key)
+	if !rt.FileBased {
+		s.pool.Replenish(key)
+	}
 
 	return protocol.RunResult{
 		SandboxID:  s.id,

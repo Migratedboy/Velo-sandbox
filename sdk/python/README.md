@@ -22,7 +22,7 @@ sb.commit()  # apply changed files to the host; or sb.kill() to discard them
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `runtime` | `"node"` | `node`, `python`, `bash`, or a runtime on the daemon `PATH` |
+| `runtime` | `"node"` | `node`, `python`, `bash`, `ruby`, `php`, `go`, `rust`, `java`, or a runtime on the daemon `PATH` |
 | `cwd` | `"."` | Working directory inside the workspace |
 | `timeout_ms` | daemon default (5000) | Wall-clock timeout per run |
 | `max_memory_mib` | daemon default (512) | RAM cap |

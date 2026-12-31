@@ -12,12 +12,13 @@ import (
 
 // Runtime is a resolved runtime executable and its stdin-program arguments.
 type Runtime struct {
-	Name   string
-	Exe    string
-	Real   string
-	Args   []string
-	Dir    string
-	Prefix string
+	Name      string
+	Exe       string
+	Real      string
+	Args      []string
+	Dir       string
+	Prefix    string
+	FileBased bool
 }
 
 // resolveRuntime maps friendly runtime names to a native executable on PATH.
@@ -26,6 +27,57 @@ func resolveRuntime(name string) (Runtime, error) {
 	if key == "" {
 		key = "node"
 	}
+	// File-based runtimes: compile/run from a temp source file in scratch.
+	// They use /bin/sh as the executable and read the source from stdin.
+	fileBased := map[string]struct {
+		compiler string
+		ext      string
+		script   string
+	}{
+		"go":     {"go", "go", `f="$TMPDIR/main.go"; cat > "$f" || exit 1; d="$PWD/.sb-go"; mkdir -p "$d"; (HOME="$TMPDIR" GOTELEMETRY=off TMPDIR="$d" GOCACHE="$d" go run "$f"); rc=$?; rm -rf "$d"; exit $rc`},
+		"golang": {"go", "go", `f="$TMPDIR/main.go"; cat > "$f" || exit 1; d="$PWD/.sb-go"; mkdir -p "$d"; (HOME="$TMPDIR" GOTELEMETRY=off TMPDIR="$d" GOCACHE="$d" go run "$f"); rc=$?; rm -rf "$d"; exit $rc`},
+		"rust":   {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; rustc "$f" -o "$d/out" && "$d/out"; rc=$?; rm -rf "$d"; exit $rc`},
+		"rustc":  {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; rustc "$f" -o "$d/out" && "$d/out"; rc=$?; rm -rf "$d"; exit $rc`},
+		"rs":     {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; rustc "$f" -o "$d/out" && "$d/out"; rc=$?; rm -rf "$d"; exit $rc`},
+		"java":    {"java", "java", `f="$TMPDIR/Main.java"; cat > "$f" || exit 1; java "$f"`},
+	}
+	if fb, ok := fileBased[key]; ok {
+		compilerPath, err := exec.LookPath(fb.compiler)
+		if err != nil {
+			return Runtime{}, NewError(protocol.CodeUnsupported, "runtime %q: executable %q not found in PATH", name, fb.compiler)
+		}
+		cabs, err := filepath.Abs(compilerPath)
+		if err != nil {
+			return Runtime{}, NewError(protocol.CodeUnsupported, "runtime %q: %v", name, err)
+		}
+		creal, err := filepath.EvalSymlinks(cabs)
+		if err != nil {
+			creal = cabs
+		}
+		shellPath, err := exec.LookPath("sh")
+		if err != nil {
+			return Runtime{}, NewError(protocol.CodeUnsupported, "runtime %q: sh not found", name)
+		}
+		sabs, err := filepath.Abs(shellPath)
+		if err != nil {
+			return Runtime{}, NewError(protocol.CodeUnsupported, "runtime %q: %v", name, err)
+		}
+		sreal, err := filepath.EvalSymlinks(sabs)
+		if err != nil {
+			sreal = sabs
+		}
+		dir := filepath.Dir(creal)
+		prefix := dir
+		if filepath.Base(dir) == "bin" {
+			prefix = filepath.Dir(dir)
+		}
+		canonical := fb.compiler
+		if canonical == "rustc" {
+			canonical = "rust"
+		}
+		return Runtime{Name: canonical, Exe: sreal, Real: sreal, Args: []string{"-c", fb.script}, Dir: dir, Prefix: prefix, FileBased: true}, nil
+	}
+
 	var alias, exe string
 	var args []string
 	switch key {
@@ -40,7 +92,7 @@ func resolveRuntime(name string) (Runtime, error) {
 	case "php", "php8":
 		alias, exe, args = "php", "php", []string{}
 	default:
-		return Runtime{}, NewError(protocol.CodeInvalid, "unsupported runtime %q (use node, python, bash, ruby, or php)", name)
+		return Runtime{}, NewError(protocol.CodeInvalid, "unsupported runtime %q (use node, python, bash, ruby, php, go, rust, or java)", name)
 	}
 	found, err := exec.LookPath(exe)
 	if err != nil {

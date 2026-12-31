@@ -258,13 +258,23 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 	}
 
 	started := time.Now()
-	w := s.pool.Acquire(key)
-	warmHit := w != nil
-	if w == nil {
+	var w *warmWorker
+	warmHit := false
+	if rt.FileBased {
 		var err error
 		w, err = s.engine.spawnLinux(ctx, s, key)
 		if err != nil {
 			return protocol.RunResult{}, err
+		}
+	} else {
+		w = s.pool.Acquire(key)
+		warmHit = w != nil
+		if w == nil {
+			var err error
+			w, err = s.engine.spawnLinux(ctx, s, key)
+			if err != nil {
+				return protocol.RunResult{}, err
+			}
 		}
 	}
 	warnings := append([]string(nil), w.warnings...)
@@ -272,6 +282,9 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 	// Redact secret values from output.
 	redactSecretsInOutcome(&outcome, p.Secrets, s.engine.opts.SecretsProvider, s.engine.opts.SecretsFile)
 	elapsed := time.Since(started)
+	if rt.FileBased {
+		w.killAndWait()
+	}
 	if outcome.err != nil {
 		return protocol.RunResult{}, outcome.err
 	}
@@ -281,7 +294,9 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 		return protocol.RunResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
 	diffs := materializeDiffs(changes)
-	s.pool.Replenish(key)
+	if !rt.FileBased {
+		s.pool.Replenish(key)
+	}
 
 	return protocol.RunResult{
 		SandboxID:  s.id,

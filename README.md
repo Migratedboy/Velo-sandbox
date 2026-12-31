@@ -18,7 +18,7 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 - **Windows path** – `sandboxd.exe serve` launches and supervises the Linux daemon inside WSL2. It finds a sibling `sandboxd-linux-<arch>` binary (or `--wsl-binary`), finds or installs a real Linux Node.js for the Node runtime, passes the token through `WSLENV`, maps a Windows `--state-dir` to `/mnt/<drive>`, and exposes the daemon on `tcp://127.0.0.1:7522` through WSL2 localhost forwarding. Windows SDKs and the CLI map `D:\proj\app` to `/mnt/d/proj/app` and `\\wsl.localhost\Ubuntu\...` to `/...`.
 - **TypeScript SDK + `sb` CLI** – lazy sandbox creation, `run`, `diff`, `commit`, `kill`, typed results, mapped `SandboxError`, Windows/WSL path mapping, and mock-daemon tests. The npm package installs `sb` (`sb run`, `sb ping`).
 - **Python SDK** – synchronous standard-library client with the same operations, snake_case dataclasses, context-manager cleanup, Windows/WSL path mapping, and mock-daemon tests (`sdk/python`).
-- **Newer features** – persistent volumes (`volumes`), secrets injection (`secrets` + `--secrets-file`, values redacted to `***`), streaming output (`runStream`), selective network (`networkAllow`), and additional runtimes (`ruby`, `php`).
+- **Newer features** – persistent volumes (`volumes`), secrets injection (`secrets` + `--secrets-file`, values redacted to `***`), streaming output (`runStream`), selective network (`networkAllow`), and additional runtimes (`ruby`, `php`, `go`, `rust`, `java`).
 
 ---
 
@@ -114,7 +114,7 @@ On macOS the lower/upper pair is replaced by one APFS clone directory (`sessions
 │   ├── daemon/                     # listener, dispatch, token auth + tests
 │   └── engine/
 │       ├── engine.go               # Engine interface, defaults, validation
-│       ├── runtime.go              # node/python/bash/ruby/php resolution + clean env
+│       ├── runtime.go              # node/python/bash/ruby/php/go/rust/java resolution + clean env
 │       ├── pool.go                 # pre-warmed idle worker pool
 │       ├── diff.go                 # snapshot diff, modes/symlinks/dirs, bounded content, atomic commit
 │       ├── diff_linux.go           # overlay upper reader: whiteouts, opaque directories
@@ -255,7 +255,7 @@ await sb.commit();                                        // or: await sb.kill()
 | Option | Meaning |
 |--------|---------|
 | `workspace` | Host workspace. Required. Read-only base. |
-| `runtime` | `"node"` (default), `"python"`, `"bash"`, `"ruby"`, `"php"`, or an alias such as `node22`, `python3`, `ruby3`, `php8`. |
+| `runtime` | `"node"` (default), `"python"`, `"bash"`, `"ruby"`, `"php"`, `"go"`, `"rust"`, `"java"`, or an alias such as `node22`, `python3`, `ruby3`, `php8`. Go, Rust, and Java use a file-based execution model (source is written to a temp file and compiled/run). |
 | `cwd` | Relative working directory inside the workspace. Default `"."`. |
 | `timeoutMs`, `maxMemoryMiB`, `maxCpuCores` | Per-run limits; omitted values use daemon defaults. |
 | `env` | Extra environment variables merged on top of the sandbox's clean base env. Keys must be valid POSIX variable names. Host env is never inherited. |
