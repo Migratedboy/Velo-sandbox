@@ -93,9 +93,6 @@ check("proc_ok", lambda: open("/proc/self/status").read()) if os.path.exists("/p
 print("secret_inside_workspace", open(".env").read().strip())
 `;
   const r = await sb.run(py, { timeoutMs: 5000 });
-  console.log("[macos security] stdout:", JSON.stringify(r.stdout));
-  console.log("[macos security] stderr:", JSON.stringify(r.stderr));
-  console.log("[macos security] exitCode:", r.exitCode);
   assert.equal(r.exitCode, 0, r.stderr);
   assert.match(r.stdout, /network:BLOCKED:/);
   assert.match(r.stdout, /secret_env:BLOCKED:/);
