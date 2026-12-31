@@ -215,8 +215,10 @@ console.log('spawn_pipe_error=' + (sp.error ? sp.error.code : 'none'));
   const r = await sb.run("cat vol/hello.txt", { volumes: [{ hostPath: volHost, sandboxPath: "vol" }], timeoutMs: 5000 });
   assert.equal(r.exitCode, 0, r.stderr);
   assert.equal(r.stdout.trim(), "volume-hello-macos");
+  const w = await sb.run("echo volume-write-ok > vol/written.txt", { volumes: [{ hostPath: volHost, sandboxPath: "vol" }], timeoutMs: 5000 });
+  assert.equal(w.exitCode, 0, w.stderr);
   await sb.kill();
-  console.log("[ok] volumes read");
+  console.log("[ok] volumes read/write");
 }
 
 // 10. networkAllow field is accepted.
