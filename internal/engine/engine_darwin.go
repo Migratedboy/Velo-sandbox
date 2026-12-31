@@ -350,7 +350,11 @@ func darwinProfile(work, scratch, runtimeRoot, home string, volumes []protocol.V
 		b.WriteString("  (subpath " + q(filepath.Join(home, "Library")) + ")\n")
 	}
 	for _, v := range volumes {
-		b.WriteString("  (subpath " + q(v.HostPath) + ")\n")
+		hp := v.HostPath
+		if resolved, err := filepath.EvalSymlinks(hp); err == nil {
+			hp = resolved
+		}
+		b.WriteString("  (subpath " + q(hp) + ")\n")
 	}
 	if home != "" {
 		for _, sub := range []string{".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config", ".netrc", ".npmrc", ".git-credentials"} {
@@ -361,7 +365,11 @@ func darwinProfile(work, scratch, runtimeRoot, home string, volumes []protocol.V
 	writePaths := []string{work, scratch}
 	for _, v := range volumes {
 		if !v.ReadOnly {
-			writePaths = append(writePaths, v.HostPath)
+			hp := v.HostPath
+			if resolved, err := filepath.EvalSymlinks(hp); err == nil {
+				hp = resolved
+			}
+			writePaths = append(writePaths, hp)
 		}
 	}
 	var writeSB strings.Builder
