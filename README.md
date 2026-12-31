@@ -229,7 +229,7 @@ await sb.kill();
 ./build/sandboxd-darwin-arm64 serve --listen unix:///tmp/sandbox-engine.sock
 ```
 
-The daemon requires `/usr/bin/sandbox-exec`. It clones the workspace with `cp -cR` (APFS copy-on-write) and falls back to `cp -R`. See the caveats below; this backend compiles for `darwin/arm64` and `darwin/amd64` but was not run on macOS hardware in this session.
+The daemon requires `/usr/bin/sandbox-exec`. It clones the workspace with `cp -cR` (APFS copy-on-write) and falls back to `cp -R`. This backend compiles for `darwin/arm64` and `darwin/amd64` and is now exercised on real macOS hardware (GitHub Actions `macos-latest`, arm64) by `.github/workflows/ci.yml`: Go tests, `go vet`, the TypeScript and Python SDK tests, and `scripts/live-macos-smoke.mjs` all pass there. The smoke covers Bash, Python, and Node runs, piped stdio, network blocking, host-secret blocking, timeout, commit, and rollback.
 
 ---
 
@@ -400,7 +400,7 @@ If no writable/delegated parent is available, the run carries a warning in `RunR
 ## Security model and known limitations
 
 - **Not a VM boundary.** A kernel bug could escape namespaces/Landlock/seccomp. For targeted, high-risk code, use a microVM backend. The macOS path has a microVM fallback on the roadmap; it is not in this starter.
-- **macOS Seatbelt is weaker.** `sandbox-exec` is deprecated. The profile allowlists reads/exec for system/runtime paths plus the cloned workspace and scratch, denies network, and restricts writes to the clone/scratch. RAM and CPU caps are not hard-enforced; every macOS run returns a warning saying so. **This backend was not executed on macOS hardware in this session.** Test and tune the SBPL profile before use.
+- **macOS Seatbelt is weaker.** `sandbox-exec` is deprecated. The profile allowlists reads/exec for system/runtime paths plus the cloned workspace and scratch, denies network, and restricts writes to the clone/scratch. RAM and CPU caps are not hard-enforced; every macOS run returns a warning saying so. The backend is now executed on real macOS hardware in CI (GitHub Actions `macos-latest`): Go tests, SDK tests, and `scripts/live-macos-smoke.mjs` pass there, including a Seatbelt-enforced network/secret block. Tune the SBPL profile further before use on hostile code.
 - **cgroup attach needs Linux 5.7+.** Helpers use `clone3(CLONE_INTO_CGROUP)`. If a cgroup leaf is active on an older kernel, helper start fails instead of falling back. On systems without systemd user delegation or a writable cgroup parent, cgroup limits degrade to rlimits and timeout with a warning. `SANDBOX_ENGINE_CGROUP_ROOT` can point at a delegated directory.
 - **Warm pool scope.** Workers are per sandbox, runtime, cwd, and limit tuple. They are single-use; after a run, the pool prepares a new worker asynchronously. The first run is always cold. A request that arrives before replenishment finishes gets a fresh worker (`warmHit: false`). With the default `--warm-pool-size 1`, leave a short gap between runs (about 150–350 ms depending on runtime) to hit the pool. This is not a true fork-from-one-zygote or CRIU snapshot; that is Phase 3 follow-up work.
 - **Idle workers are not SIGSTOPed.** Measurements showed SIGSTOP/SIGCONT added ~0.4 ms and no benefit. Workers are already initialized and blocked in `read(2)` on stdin, so they consume no CPU. If you need explicit freezer semantics, add a pause flag in `pool.fill`/`runWarmWorker`.
@@ -438,7 +438,7 @@ Earlier runs with the same tmpfs build gave warm median 1.53–3.24 ms and cold 
 
 **Concurrency stress (`scripts/stress-100.mjs`, Bash, no cgroup):** 100 parallel sandboxes against one workspace: 100/100 succeeded with unique sandbox ids, each returning exact stdout and a single diff for its own `stress-<id>.txt`, and the host base file stayed unchanged. Final run: wall time 1.02 s; per-run latency min 16.0 ms, median 215.5 ms, p95 705.9 ms, max 737.4 ms. An earlier run under more load took 3.37 s with median 795.7 ms. After parallel `kill()`, the state directory had 0 session folders and 0 idle workers.
 
-**Do not read these numbers as native-Linux or macOS numbers.** They were measured under WSL2. Native Linux should be equal or faster; macOS was not measured.
+**Do not read these numbers as native-Linux or macOS numbers.** They were measured under WSL2. Native Linux should be equal or faster. macOS runtime smoke now passes in CI, but no warm/cold latency or stress numbers have been collected on macOS yet.
 
 ---
 
@@ -448,6 +448,7 @@ Earlier runs with the same tmpfs build gave warm median 1.53–3.24 ms and cold 
 
 - `go test ./...` on Windows passes (`protocol`, `engine`, `daemon`). Linux-compiled Go test binaries for protocol, engine (including the fake-cgroup layout test), daemon, and Unix listener tests passed in WSL2 earlier. After the final `RLIMIT_NPROC` change, Linux build/vet pass and the live WSL2 suites below pass.
 - Cross-builds and cross-vet pass for `linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64`, and `windows/arm64`.
+- macOS end-to-end smoke (`scripts/live-macos-smoke.mjs`) passes on GitHub Actions `macos-latest` (arm64): Bash, Python, and Node runs; piped stdio; network and host-secret blocking; wall-clock timeout; commit and rollback. CI workflow: `.github/workflows/ci.yml`.
 - `sdk/typescript`: `npm run build` and `npm test` pass (7 tests: 4 SDK mock-daemon tests + 3 `sb` CLI tests). `npm pack --dry-run` lists 20 files, including `dist/cli.js` and the `sb` bin entry.
 - `sdk/python`: 8 unit tests pass on WSL2 Python 3.14.4 with a mock daemon (lifecycle, kill, error mapping, connection error, request timeout, context manager, Windows path mapping, endpoint parsing). `sandbox_engine-0.1.0-py3-none-any.whl` builds with `setuptools.build_meta`, installs with a temporary `pip.pyz` into a clean target, imports from that target, and runs the live filesystem smoke test.
 - Live cgroup v2 enforcement (`scripts/live-cgroup-smoke.py`, WSL2, daemon auto-entered a systemd user scope and created `app.slice/sandbox-engine-1000`): no cgroup warnings; inside the sandbox `cpu.max=25000 100000`, `memory.max=67108864`, `pids.max=64`; a CPU busy loop at 0.25 core used 0.157 s CPU over 0.600 s wall; a 96 MiB allocation under a 64 MiB cap was OOM-killed (exit 137); spawning children stopped at 63 with `pids.max=64`; no cgroup leaves remained after kill.
@@ -472,7 +473,7 @@ Earlier runs with the same tmpfs build gave warm median 1.53–3.24 ms and cold 
 
 **Not verified / incomplete**
 
-- **macOS runtime behavior:** only compiled and vetted (`darwin/arm64`, `darwin/amd64`). The Seatbelt profile, `sandbox-exec` behavior, `cp -cR` cloning, and process group handling need real macOS testing. The extended diff/commit code is shared and unit-tested on Linux, but macOS runtime commit was not exercised.
+- **macOS runtime behavior (partially):** now executed on real macOS hardware via GitHub Actions (`.github/workflows/ci.yml`, `macos-latest` arm64). `go test ./...`, `go vet ./...`, the TypeScript and Python SDK tests, and `scripts/live-macos-smoke.mjs` pass there. The smoke covers Bash/Python/Node runs, piped stdio, network blocking, host-secret blocking, timeout, commit, and rollback. Not yet measured: warm/cold latency, the 100-sandbox stress test, cgroup-style limits (macOS has none), and `sandbox-exec` behaviour on Intel (`darwin/amd64`) hardware.
 - **Native Windows kernel isolation:** Windows execution runs in WSL2 through `sandboxd.exe serve`. Native Windows process/filesystem isolation is not implemented.
 - **Linux beyond WSL2/systemd:** live tests ran in WSL2 Ubuntu with systemd 259 and kernel 6.18. Non-systemd Linux hosts and kernels older than 5.7 (no `clone3(CLONE_INTO_CGROUP)`) were not live-tested; cgroup-dependent helpers need that kernel support.
 - **Special file types:** FIFOs, Unix sockets, and device nodes are intentionally ignored by diff and commit; ownership, ACLs, xattrs, timestamps, and submodules are not preserved. Commit has no host-workspace lock and can fail partway on concurrent host changes.
@@ -485,7 +486,7 @@ Earlier runs with the same tmpfs build gave warm median 1.53–3.24 ms and cold 
 
 | Phase | Status | Next steps |
 |-------|--------|------------|
-| 1. Isolated runner on primary OS | **Done for Linux via WSL2** with auto-delegated cgroup limits; Windows WSL2 launcher; macOS code present | Native Linux + macOS test pass; microVM fallback for macOS |
+| 1. Isolated runner on primary OS | **Done for Linux via WSL2** with auto-delegated cgroup limits; Windows WSL2 launcher; **macOS now exercised on real hardware** via GitHub Actions | Native Linux test pass; microVM fallback for macOS |
 | 2. CoW filesystem diff + rollback | **Done for files, modes, symlinks, directories, opaque dirs, binary extraction** | Host-workspace lock or snapshot, copy fallback when overlayfs is unavailable, special-file policy if needed |
 | 3. Pre-warmed pool for sub-ms execution | **Starter pool done** (pre-started idle workers, 1.5 ms Bash median) | Shared cross-session zygote/fork server or CRIU snapshots, Node preload tuning, pool-size heuristics, cgroup-era benchmark rerun |
 | 4. SDKs, CLI, benchmark suite | **Done for starter scope** (TypeScript + Python SDKs, `sb` CLI, live/benchmark scripts, 100-sandbox stress harness) | CI workflow, npm/PyPI publishing, richer examples, repeated stress/soak runs |
@@ -517,6 +518,8 @@ npm test
 cd sdk/python
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
+
+CI: `.github/workflows/ci.yml` runs on every push and pull request. It builds all platforms, runs Go tests and `go vet` on Linux and macOS, runs the TypeScript and Python SDK tests, and runs `scripts/live-macos-smoke.mjs` end-to-end on a GitHub-hosted macOS runner. macOS latency and stress numbers are not yet collected.
 
 Live smoke tests (Linux/WSL2). Most expect `workspace=/tmp/sb-ws` with files `a.txt` (`base-a`), `b.txt` (`keep`), `sub/c.txt`, `.env` (`LOCAL_OK`), and a secret outside the workspace (default `/home/yash/sb-secret.env`). Override with `SB_ENDPOINT`, `SB_TOKEN`, `SB_WORKSPACE`, `SB_SECRET`. `scripts/live-fs-smoke.py` creates its own `/tmp/sb-fs` workspace. The cgroup smoke expects a normal systemd WSL2 daemon (it auto-delegates); the degraded smoke expects a daemon started with `--allow-degraded-fs` and `SANDBOX_ENGINE_FORCE_DEGRADED_FS=1` (use `--fail-closed` without `--allow-degraded-fs` to verify fail-closed).
 
