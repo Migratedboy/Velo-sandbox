@@ -310,7 +310,7 @@ interface RunResult {
 
 `FileDiff` is `{ path, change: "added" | "modified" | "deleted", kind?: "file" | "symlink" | "directory", mode?, size?, target?, content?, contentBase64?, contentOmitted? }`. `mode` is octal permission text such as `"0755"`. Binary files within the limit use `contentBase64`; larger entries set `contentOmitted: true`. Symlinks carry `target`.
 
-Errors reject with `SandboxError` (`err.code`, `err.message`, `err.requestId`). Codes include `INVALID_REQUEST`, `BAD_REQUEST`, `NOT_FOUND`, `UNSUPPORTED`, `SANDBOX_SETUP`, `UNAUTHORIZED`, `IO_ERROR`, `TIMEOUT`, `CONNECTION_ERROR`, `INTERNAL`.
+Errors reject with `SandboxError` (`err.code`, `err.message`, `err.requestId`). Codes include `INVALID_REQUEST`, `BAD_REQUEST`, `NOT_FOUND`, `UNSUPPORTED`, `SANDBOX_SETUP`, `UNAUTHORIZED`, `IO_ERROR`, `TIMEOUT`, `CONNECTION_ERROR`, `INTERNAL`, `CONFLICT`.
 
 ---
 
@@ -383,6 +383,7 @@ sandboxd serve
   --max-processes N          default 64, range 1–4096
   --allow-degraded-fs        permit path-mask fallback without Landlock
   --secrets-file FILE        JSON file mapping secret names to values (Unix and Windows/WSL paths)
+  --audit-log FILE           Append one JSON audit line per request to this file
 
 Windows serve flags (sandboxd.exe):
   --wsl-distro NAME          WSL distro (default: WSL default; env SANDBOX_ENGINE_WSL_DISTRO)
