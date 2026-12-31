@@ -276,7 +276,7 @@ func darwinProfile(work, scratch, runtimeRoot string) string {
 	b.WriteString("(allow file-read-metadata)\n")
 	b.WriteString("(allow file-map-executable)\n")
 	b.WriteString("(allow file-read*)\n")
-	b.WriteString("(deny file-read* (subpath \"/tmp\") (subpath \"/private/tmp\") (regex \"^/Users/[^/]+/\\..*\"))\n")
+	b.WriteString("(deny file-read* (subpath \"/tmp\") (subpath \"/private/tmp\"))\n")
 	b.WriteString("(allow file-write* (subpath " + q(work) + ") (subpath " + q(scratch) + ") (literal \"/dev/null\"))\n")
 	b.WriteString("(deny network*)\n")
 	return b.String()
