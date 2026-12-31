@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -61,10 +64,24 @@ func RunLinuxChild() int {
 	if err := setupLinuxChild(&cfg); err != nil {
 		childFail(err)
 	}
+	// Start the filtering-proxy bridge in this process (survives for the run).
+	go runProxyBridge()
+	// Fork the runtime as a child and wait.
 	argv := append([]string{cfg.ExeName}, cfg.Args...)
-	helperDebug("exec %s", cfg.Exe)
-	if err := syscall.Exec(cfg.Exe, argv, cfg.Env); err != nil {
-		childFail(fmt.Errorf("exec %s: %w", cfg.Exe, err))
+	cmd := exec.Command(cfg.Exe, cfg.Args...)
+	cmd.Args = argv
+	cmd.Env = cfg.Env
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		childFail(fmt.Errorf("start %s: %w", cfg.Exe, err))
+	}
+	if err := cmd.Wait(); err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			os.Exit(exitErr.ExitCode())
+		}
+		childFail(err)
 	}
 	return 0
 }
@@ -125,17 +142,10 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 	}
 	helperDebug("hostname ok")
 
-	// Bring up outbound networking (pasta + DHCP) before Landlock locks /etc.
-	f, _ := os.OpenFile("/tmp/helper-debug.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if f != nil {
-		fmt.Fprintf(f, "helper netallow=%v\n", cfg.NetworkAllow)
-		f.Close()
-	}
-	if len(cfg.NetworkAllow) > 0 {
-		if err := setupLinuxNetwork(cfg.NetworkAllow); err != nil {
-			helperDebug("network setup failed: %v", err)
-		}
-	}
+	// Bring up loopback so the in-sandbox proxy bridge can listen on 127.0.0.1.
+	_ = exec.Command("/sbin/ip", "link", "set", "lo", "up").Run()
+	_ = exec.Command("/bin/ip", "link", "set", "lo", "up").Run()
+	_ = cfg
 
 	// Filesystem allowlist: only runtime/system paths (read+exec), /dev, and
 	// the overlay workspace + scratch tmpfs (read+write). $HOME, other .env
@@ -148,7 +158,7 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 		abi = 0
 	}
 	if abi >= 1 {
-		roDirs := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/sys", cfg.RuntimeRoot}
+		roDirs := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/sys", "/tmp", cfg.RuntimeRoot}
 		rwDirs := []string{cfg.Merged, cfg.Scratch}
 		for _, vol := range cfg.Volumes {
 			sbPath := filepath.Join(cfg.Merged, filepath.FromSlash(vol.SandboxPath))
@@ -196,6 +206,30 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 	}
 	helperDebug("seccomp ok")
 	return nil
+}
+
+func runProxyBridge() {
+	ln, err := net.Listen("tcp", "127.0.0.1:8118")
+	if err != nil {
+		return
+	}
+	defer ln.Close()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			continue
+		}
+		go func(c net.Conn) {
+			defer c.Close()
+			up, err := net.Dial("unix", "/tmp/sandbox-proxy.sock")
+			if err != nil {
+				return
+			}
+			defer up.Close()
+			go io.Copy(up, c)
+			io.Copy(c, up)
+		}(conn)
+	}
 }
 
 func escapeOverlayOption(s string) string {

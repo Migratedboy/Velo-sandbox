@@ -115,13 +115,14 @@ func newPlatformEngine(opts Options) (Engine, error) {
 }
 
 func (e *linuxEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol.RunResult, error) {
-	f, _ := os.OpenFile("/tmp/run-debug.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if f != nil {
-		fmt.Fprintf(f, "RUN called runtime=%s netallow=%v\n", p.Runtime, p.NetworkAllow)
-		f.Close()
-	}
 	if err := applyRunDefaults(&p); err != nil {
 		return protocol.RunResult{}, err
+	}
+	// Publish the current allow list for the filtering proxy.
+	if len(p.NetworkAllow) > 0 {
+		_ = os.WriteFile("/tmp/sandbox-allow.txt", []byte(strings.Join(p.NetworkAllow, "\n")+"\n"), 0o644)
+	} else {
+		_ = os.WriteFile("/tmp/sandbox-allow.txt", []byte(""), 0o644)
 	}
 	rt, err := resolveRuntime(p.Runtime)
 	if err != nil {
@@ -162,6 +163,12 @@ func (e *linuxEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol.
 func (e *linuxEngine) RunStream(ctx context.Context, p protocol.RunPayload, onChunk func(stream, data string)) (protocol.RunResult, error) {
 	if err := applyRunDefaults(&p); err != nil {
 		return protocol.RunResult{}, err
+	}
+	// Publish the current allow list for the filtering proxy.
+	if len(p.NetworkAllow) > 0 {
+		_ = os.WriteFile("/tmp/sandbox-allow.txt", []byte(strings.Join(p.NetworkAllow, "\n")+"\n"), 0o644)
+	} else {
+		_ = os.WriteFile("/tmp/sandbox-allow.txt", []byte(""), 0o644)
 	}
 	rt, err := resolveRuntime(p.Runtime)
 	if err != nil {
@@ -358,11 +365,6 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 }
 
 func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key string) (*warmWorker, error) {
-	f, _ := os.OpenFile("/tmp/spawn-debug.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if f != nil {
-		fmt.Fprintf(f, "SPAWN called key=%s\n", key)
-		f.Close()
-	}
 	var k linuxWarmKey
 	if err := json.Unmarshal([]byte(key), &k); err != nil {
 		return nil, NewError(protocol.CodeInternal, "decode warm key: %v", err)
@@ -397,6 +399,7 @@ func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key strin
 		AllowDegradedFS: e.opts.AllowDegradedFS,
 		ForceDegradedFS: os.Getenv("SANDBOX_ENGINE_FORCE_DEGRADED_FS") == "1",
 	}
+	cfg.Env = append(cfg.Env, "HTTP_PROXY=http://127.0.0.1:8118", "HTTPS_PROXY=http://127.0.0.1:8118", "ALL_PROXY=http://127.0.0.1:8118", "NO_PROXY=localhost,127.0.0.1")
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, NewError(protocol.CodeInternal, "encode helper config: %v", err)
@@ -464,9 +467,6 @@ func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key strin
 		warnings = append(warnings, "netallow entries: "+strings.Join(k.NetworkAllow, ","))
 		if pastaPath, perr := exec.LookPath("pasta"); perr == nil {
 			pastaCmd := exec.Command(pastaPath, "--userns", fmt.Sprintf("/proc/%d/ns/user", cmd.Process.Pid), "--netns", fmt.Sprintf("/proc/%d/ns/net", cmd.Process.Pid), "-i", "eth0", "-a", "10.0.2.100", "-n", "24", "-g", "10.0.2.2", "-D", "10.0.2.3", "-f")
-			lf, _ := os.OpenFile("/tmp/pasta.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-			pastaCmd.Stdout = lf
-			pastaCmd.Stderr = lf
 			if perr := pastaCmd.Start(); perr == nil {
 				origCleanup := w.cleanup
 				w.cleanup = func() {
