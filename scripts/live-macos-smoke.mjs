@@ -128,7 +128,7 @@ print("secret_inside_workspace", open(".env").read().strip())
   const code = `
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
-fs.writeFileSync('node-out.txt', 'node ' + process.version + '\n');
+fs.writeFileSync('node-out.txt', 'node ' + process.version + '\\n');
 const sp = spawnSync(process.execPath, ['-e', "console.log('piped-child-ok')"], { stdio: 'pipe', encoding: 'utf8' });
 console.log('spawn_pipe_status=' + sp.status);
 console.log('spawn_pipe_stdout=' + String(sp.stdout || '').trim());
