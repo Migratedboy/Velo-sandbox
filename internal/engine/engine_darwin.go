@@ -282,6 +282,9 @@ func darwinProfile(work, scratch, runtimeRoot, home string) string {
 	b.WriteString("  (subpath \"/private/var\") (subpath \"/var\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\")\n")
 	b.WriteString("  (subpath " + q(runtimeRoot) + ") (subpath " + q(work) + ") (subpath " + q(scratch) + "))\n")
 	if home != "" {
+		b.WriteString("  (subpath " + q(filepath.Join(home, "Library")) + ")\n")
+	}
+	if home != "" {
 		for _, sub := range []string{".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config", ".netrc", ".npmrc", ".git-credentials"} {
 			b.WriteString("(deny file-read* (subpath " + q(filepath.Join(home, sub)) + "))\n")
 		}
