@@ -104,7 +104,7 @@ jobs:
           realpath /bin/echo
           rm -rf /tmp/sb-work /tmp/sb-scratch
           mkdir -p /tmp/sb-work /tmp/sb-scratch
-          printf '%s\n' '(version 1)' '(deny default)' '(allow process*)' '(allow signal (target self))' '(allow sysctl-read)' '(allow mach-lookup)' '(allow file-read-metadata)' '(allow file-map-executable)' '(allow file-read* (subpath "/bin") (subpath "/usr"))' '(deny network*)' > /tmp/restricted.sb
+          printf '%s\n' '(version 1)' '(deny default)' '(allow process*)' '(allow signal (target self))' '(allow sysctl-read)' '(allow mach-lookup)' '(allow file-read-metadata)' '(allow file-map-executable)' '(allow file-read* (subpath "/"))' '(deny network*)' > /tmp/restricted.sb
           fs_usage -w -f filesys 2>/dev/null > /tmp/fsusage.txt &
           FSPID=$!
           sleep 1
