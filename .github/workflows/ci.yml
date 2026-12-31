@@ -100,9 +100,14 @@ jobs:
           rm -rf /tmp/sb-work /tmp/sb-scratch
           mkdir -p /tmp/sb-work /tmp/sb-scratch
           printf '%s\n' '(version 1)' '(deny default)' '(allow process*)' '(allow signal (target self))' '(allow sysctl-read)' '(allow mach-lookup)' '(allow file-read-metadata)' '(allow file-map-executable)' '(allow file-read*' '  (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System")' '  (subpath "/Library") (subpath "/private/etc") (subpath "/dev")' '  (subpath "/private/var") (subpath "/var") (subpath "/opt/homebrew") (subpath "/usr/local")' '  (subpath "/Library/Frameworks/Python.framework/Versions/3.11")' '  (subpath "/tmp/sb-work") (subpath "/tmp/sb-scratch"))' '(allow file-write* (subpath "/tmp/sb-work") (subpath "/tmp/sb-scratch") (literal "/dev/null"))' '(deny network*)' > /tmp/restricted.sb
+          log stream --predicate 'eventMessage CONTAINS "Sandbox" OR eventMessage CONTAINS "deny"' --info 2>/dev/null > /tmp/sblog.txt &
+          LOGPID=$!
+          sleep 1
           /usr/bin/sandbox-exec -f /tmp/restricted.sb /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 -c 'print("restricted-py-ok")' ; echo "rc=$?"
-          echo '=== denials ==='
-          log show --last 2m --predicate 'process == "sandbox-exec"' 2>/dev/null | grep -i 'deny\|python' | head -40
+          sleep 1
+          kill $LOGPID 2>/dev/null
+          echo '=== sandbox log ==='
+          grep -i 'deny\|python3.11' /tmp/sblog.txt | head -40
       - name: Prepare workspace and secret
         run: |
           rm -rf /tmp/sb-ws
