@@ -73,12 +73,6 @@ echo "stderr-ok" >&2
 
 // 3. Security: network, host secret, host tmp, proc.
 {
-  const sb0 = new Sandbox({ ...base, runtime: "python" });
-  const tr = await sb0.run("print('py-hello')\nimport sys\nprint('version', sys.version)", { timeoutMs: 5000 });
-  console.log("[macos py trivial] stdout:", JSON.stringify(tr.stdout));
-  console.log("[macos py trivial] stderr:", JSON.stringify(tr.stderr));
-  console.log("[macos py trivial] exitCode:", tr.exitCode);
-  await sb0.kill();
   const sb = new Sandbox({ ...base, runtime: "python" });
   const py = `
 import errno, os, socket
@@ -99,9 +93,6 @@ check("proc_ok", lambda: open("/proc/self/status").read()) if os.path.exists("/p
 print("secret_inside_workspace", open(".env").read().strip())
 `;
   const r = await sb.run(py, { timeoutMs: 5000 });
-  console.log("[macos security] stdout:", JSON.stringify(r.stdout));
-  console.log("[macos security] stderr:", JSON.stringify(r.stderr));
-  console.log("[macos security] exitCode:", r.exitCode, "timedOut:", r.timedOut);
   assert.equal(r.exitCode, 0, r.stderr);
   assert.match(r.stdout, /network:BLOCKED:/);
   assert.match(r.stdout, /secret_env:BLOCKED:/);

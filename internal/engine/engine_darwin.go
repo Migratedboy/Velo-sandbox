@@ -249,7 +249,6 @@ func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key st
 	}
 	workDir := filepath.Join(s.work, filepath.FromSlash(k.CWD))
 	profile := darwinProfile(s.work, s.scratch, rt.Prefix)
-	fmt.Fprintf(os.Stderr, "DEBUG darwin spawn: runtime=%s real=%s prefix=%s work=%s\nPROFILE:\n%s\n", rt.Name, rt.Real, rt.Prefix, s.work, profile)
 
 	args := append([]string{"-p", profile, rt.Real}, rt.Args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
@@ -277,7 +276,7 @@ func darwinProfile(work, scratch, runtimeRoot string) string {
 	b.WriteString("(allow file-read-metadata)\n")
 	b.WriteString("(allow file-map-executable)\n")
 	b.WriteString("(allow file-read*)\n")
-	b.WriteString("(deny file-read* (subpath \"/tmp\") (subpath \"/private/tmp\"))\n")
+	b.WriteString("(deny file-read* (subpath \"/tmp\") (subpath \"/private/tmp\") (regex \"^/Users/[^/]+/\\..*\"))\n")
 	b.WriteString("(allow file-write* (subpath " + q(work) + ") (subpath " + q(scratch) + ") (literal \"/dev/null\"))\n")
 	b.WriteString("(deny network*)\n")
 	return b.String()
