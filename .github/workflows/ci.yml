@@ -95,6 +95,31 @@ jobs:
         run: |
           go build -o build/sandboxd ./cmd/sandboxd
           cd sdk/typescript && npm install && npm run build
+      - name: Debug restricted profile python
+        run: |
+          rm -rf /tmp/sb-work /tmp/sb-scratch
+          mkdir -p /tmp/sb-work /tmp/sb-scratch
+          cat > /tmp/restricted.sb << 'EOF'
+(version 1)
+(deny default)
+(allow process*)
+(allow signal (target self))
+(allow sysctl-read)
+(allow mach-lookup)
+(allow file-read-metadata)
+(allow file-map-executable)
+(allow file-read*
+  (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System")
+  (subpath "/Library") (subpath "/private/etc") (subpath "/dev")
+  (subpath "/private/var") (subpath "/var") (subpath "/opt/homebrew") (subpath "/usr/local")
+  (subpath "/Library/Frameworks/Python.framework/Versions/3.11")
+  (subpath "/tmp/sb-work") (subpath "/tmp/sb-scratch"))
+(allow file-write* (subpath "/tmp/sb-work") (subpath "/tmp/sb-scratch") (literal "/dev/null"))
+(deny network*)
+EOF
+          /usr/bin/sandbox-exec -p "$(cat /tmp/restricted.sb)" /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 -c 'print("restricted-py-ok")' ; echo "rc=$?"
+          echo "=== unified log denials (last 2 min) ==="
+          log show --last 2m --predicate 'eventMessage CONTAINS "deny" OR eventMessage CONTAINS "sandbox"' 2>/dev/null | grep -i "python\|deny\|sandbox-exec" | head -40
       - name: Prepare workspace and secret
         run: |
           rm -rf /tmp/sb-ws
