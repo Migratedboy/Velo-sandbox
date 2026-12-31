@@ -1,0 +1,487 @@
+//go:build linux
+
+package engine
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"sandboxengine/internal/protocol"
+)
+
+// Without delegated cgroup v2, RLIMIT_NPROC counts every task owned by the
+// host UID. Budget for 64 parallel sandboxes at maxProcesses each, plus
+// headroom for host processes that start after the daemon. cgroup pids.max
+// enforces the strict per-sandbox cap when cgroup v2 is available.
+const (
+	fallbackParallelSandboxes = 64
+	fallbackHeadroom          = 256
+)
+
+type linuxEngine struct {
+	opts        Options
+	stateDir    string
+	sessionsDir string
+	cgroupRoot  string
+	nprocLimit  int
+	sensitive   []string
+	cgSeq       atomic.Uint64
+
+	mu       sync.Mutex
+	sessions map[string]*linuxSession
+}
+
+type linuxSession struct {
+	engine    *linuxEngine
+	id        string
+	workspace string
+	dir       string
+	upper     string
+	work      string
+	merged    string
+	scratch   string
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	pool   *warmPool
+	closed bool
+}
+
+type linuxWarmKey struct {
+	Runtime   string            `json:"r"`
+	CWD       string            `json:"c"`
+	TimeoutMs int               `json:"t"`
+	MemoryMiB int               `json:"m"`
+	CPUCores  float64           `json:"cpu"`
+	Env       map[string]string `json:"env,omitempty"`
+}
+
+func (k linuxWarmKey) String() string {
+	b, _ := json.Marshal(k)
+	return string(b)
+}
+
+func newPlatformEngine(opts Options) (Engine, error) {
+	opts = opts.withDefaults()
+	abs, err := filepath.Abs(opts.StateDir)
+	if err != nil {
+		return nil, NewError(protocol.CodeSetup, "state directory: %v", err)
+	}
+	if err := os.MkdirAll(abs, 0o700); err != nil {
+		return nil, NewError(protocol.CodeSetup, "create state directory: %v", err)
+	}
+	opts.StateDir = abs
+	sessionsDir := filepath.Join(abs, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		return nil, NewError(protocol.CodeSetup, "create sessions directory: %v", err)
+	}
+	cleanStaleSessions(sessionsDir, 24)
+
+	hostTasks := hostThreadCount(os.Getuid())
+	e := &linuxEngine{
+		opts:        opts,
+		stateDir:    abs,
+		sessionsDir: sessionsDir,
+		cgroupRoot:  resolveCgroupRoot(),
+		nprocLimit:  hostTasks + opts.MaxProcesses*fallbackParallelSandboxes + fallbackHeadroom,
+		sensitive:   sensitiveHostPaths(),
+		sessions:    make(map[string]*linuxSession),
+	}
+	return e, nil
+}
+
+func (e *linuxEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol.RunResult, error) {
+	if err := applyRunDefaults(&p); err != nil {
+		return protocol.RunResult{}, err
+	}
+	rt, err := resolveRuntime(p.Runtime)
+	if err != nil {
+		return protocol.RunResult{}, err
+	}
+	p.Runtime = rt.Name
+
+	var s *linuxSession
+	isNew := false
+	if strings.TrimSpace(p.SandboxID) == "" {
+		ws, err := validateWorkspace(p.Workspace, e.stateDir)
+		if err != nil {
+			return protocol.RunResult{}, err
+		}
+		if err := validateCWD(ws, p.CWD); err != nil {
+			return protocol.RunResult{}, err
+		}
+		s, err = e.createSession(ws)
+		if err != nil {
+			return protocol.RunResult{}, err
+		}
+		isNew = true
+	} else {
+		s = e.getSession(p.SandboxID)
+		if s == nil {
+			return protocol.RunResult{}, NewError(protocol.CodeNotFound, "sandbox %q not found", p.SandboxID)
+		}
+	}
+
+	key := linuxWarmKey{Runtime: rt.Name, CWD: p.CWD, TimeoutMs: p.TimeoutMs, MemoryMiB: p.MaxMemoryMiB, CPUCores: p.MaxCPUCores, Env: p.Env}
+	res, err := s.run(ctx, p, rt, key.String())
+	if err != nil && isNew {
+		e.destroySession(s.id)
+	}
+	return res, err
+}
+
+func (e *linuxEngine) createSession(workspace string) (*linuxSession, error) {
+	id := newSessionID()
+	dir := filepath.Join(e.sessionsDir, id)
+	s := &linuxSession{
+		engine:    e,
+		id:        id,
+		workspace: workspace,
+		dir:       dir,
+		upper:     filepath.Join(dir, "upper"),
+		work:      filepath.Join(dir, "work"),
+		merged:    filepath.Join(dir, "merged"),
+		scratch:   filepath.Join(dir, "scratch"),
+	}
+	for _, d := range []string{s.dir, s.upper, s.work, s.merged, s.scratch} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			_ = forceRemoveAll(dir)
+			return nil, NewError(protocol.CodeSetup, "create sandbox directory: %v", err)
+		}
+	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.pool = newWarmPool(s.ctx, e.opts.WarmPoolSize, e.opts.WarmDelay, func(pctx context.Context, key string) (*warmWorker, error) {
+		return e.spawnLinux(pctx, s, key)
+	})
+	e.mu.Lock()
+	e.sessions[id] = s
+	e.mu.Unlock()
+	return s, nil
+}
+
+func (e *linuxEngine) getSession(id string) *linuxSession {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sessions[id]
+}
+
+func (e *linuxEngine) detachSession(id string) *linuxSession {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.sessions[id]
+	delete(e.sessions, id)
+	return s
+}
+
+func (e *linuxEngine) destroySession(id string) {
+	s := e.detachSession(id)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.shutdownLocked()
+	s.mu.Unlock()
+}
+
+func (s *linuxSession) shutdownLocked() {
+	if s.closed {
+		return
+	}
+	s.closed = true
+	s.cancel()
+	s.pool.Close()
+	_ = forceRemoveAll(s.dir)
+}
+
+func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtime, key string) (protocol.RunResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return protocol.RunResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", s.id)
+	}
+	if err := validateCWD(s.workspace, p.CWD); err != nil {
+		return protocol.RunResult{}, err
+	}
+
+	started := time.Now()
+	w := s.pool.Acquire(key)
+	warmHit := w != nil
+	if w == nil {
+		var err error
+		w, err = s.engine.spawnLinux(ctx, s, key)
+		if err != nil {
+			return protocol.RunResult{}, err
+		}
+	}
+	warnings := append([]string(nil), w.warnings...)
+	outcome := runWarmWorker(ctx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond)
+	elapsed := time.Since(started)
+	if outcome.err != nil {
+		return protocol.RunResult{}, outcome.err
+	}
+
+	changes, err := diffUpper(s.workspace, s.upper)
+	if err != nil {
+		return protocol.RunResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
+	}
+	diffs := materializeDiffs(changes)
+	s.pool.Replenish(key)
+
+	return protocol.RunResult{
+		SandboxID:  s.id,
+		Stdout:     outcome.stdout,
+		Stderr:     outcome.stderr,
+		ExitCode:   outcome.exitCode,
+		DurationMs: roundMs(elapsed),
+		TimedOut:   outcome.timedOut,
+		Truncated:  outcome.truncated,
+		WarmHit:    warmHit,
+		Warnings:   warnings,
+		FileDiffs:  diffs,
+	}, nil
+}
+
+func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key string) (*warmWorker, error) {
+	var k linuxWarmKey
+	if err := json.Unmarshal([]byte(key), &k); err != nil {
+		return nil, NewError(protocol.CodeInternal, "decode warm key: %v", err)
+	}
+	rt, err := resolveRuntime(k.Runtime)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCWD(s.workspace, k.CWD); err != nil {
+		return nil, err
+	}
+
+	cfg := linuxChildConfig{
+		Workspace:       s.workspace,
+		Merged:          s.merged,
+		Upper:           s.upper,
+		Work:            s.work,
+		Scratch:         s.scratch,
+		CWD:             k.CWD,
+		Exe:             rt.Real,
+		ExeName:         filepath.Base(rt.Real),
+		Args:            rt.Args,
+		Env:             mergeRuntimeEnv(runtimeEnv(rt, s.merged, s.scratch), k.Env),
+		RuntimeRoot:     rt.Prefix,
+		SensitivePaths:  e.sensitive,
+		MemoryMiB:       k.MemoryMiB,
+		CPUCores:        k.CPUCores,
+		TimeoutMs:       k.TimeoutMs,
+		NProcLimit:      e.nprocLimit,
+		AllowDegradedFS: e.opts.AllowDegradedFS,
+		ForceDegradedFS: os.Getenv("SANDBOX_ENGINE_FORCE_DEGRADED_FS") == "1",
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, NewError(protocol.CodeInternal, "encode helper config: %v", err)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, NewError(protocol.CodeSetup, "locate sandboxd binary: %v", err)
+	}
+
+	cmd := exec.CommandContext(ctx, exe, "__sandbox-child")
+	cmd.Env = []string{"SANDBOX_CHILD_CONFIG=" + base64.RawURLEncoding.EncodeToString(raw)}
+	if os.Getenv("SANDBOX_DEBUG") == "1" {
+		cmd.Env = append(cmd.Env, "SANDBOX_DEBUG=1")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID |
+			syscall.CLONE_NEWNET | syscall.CLONE_NEWIPC | syscall.CLONE_NEWUTS,
+		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+		GidMappingsEnableSetgroups: false,
+		Setpgid:                    true,
+	}
+
+	warnings := make([]string, 0, 3)
+	if e.opts.AllowDegradedFS {
+		warnings = append(warnings, "degraded filesystem isolation enabled: Landlock is optional and path masks are the fallback")
+	}
+	cgID := fmt.Sprintf("%s-%d", s.id, e.cgSeq.Add(1))
+	cg := newCgroup(e.cgroupRoot, cgID, k.MemoryMiB, k.CPUCores, e.opts.MaxProcesses)
+	if warn := cg.warning(); warn != "" {
+		warnings = append(warnings, warn)
+	}
+	var cgDir *os.File
+	if cg.active() {
+		f, err := os.Open(cg.path)
+		if err != nil {
+			warnings = append(warnings, "cgroup v2 open failed ("+err.Error()+"): caps fall back to rlimits and timeout")
+			cg.remove()
+		} else {
+			cgDir = f
+			// clone3(CLONE_INTO_CGROUP) puts the helper directly in the leaf cgroup.
+			// Writing cgroup.procs later fails when the source cgroup is not delegated.
+			cmd.SysProcAttr.UseCgroupFD = true
+			cmd.SysProcAttr.CgroupFD = int(f.Fd())
+		}
+	}
+	cleanup := func() {
+		cg.kill()
+		cg.remove()
+	}
+
+	w, err := newWarmWorker(cmd, cleanup, warnings)
+	if cgDir != nil {
+		_ = cgDir.Close()
+	}
+	if err != nil {
+		return nil, NewError(protocol.CodeSetup, "start sandbox helper: %v", err)
+	}
+	return w, nil
+}
+
+func (e *linuxEngine) Diff(ctx context.Context, sandboxID string) (protocol.DiffResult, error) {
+	if strings.TrimSpace(sandboxID) == "" {
+		return protocol.DiffResult{}, NewError(protocol.CodeInvalid, "sandboxId is required")
+	}
+	s := e.getSession(sandboxID)
+	if s == nil {
+		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q not found", sandboxID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", sandboxID)
+	}
+	changes, err := diffUpper(s.workspace, s.upper)
+	if err != nil {
+		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
+	}
+	return protocol.DiffResult{SandboxID: s.id, Files: materializeDiffs(changes)}, nil
+}
+
+func (e *linuxEngine) Commit(ctx context.Context, sandboxID string) (protocol.DiffResult, error) {
+	if strings.TrimSpace(sandboxID) == "" {
+		return protocol.DiffResult{}, NewError(protocol.CodeInvalid, "sandboxId is required")
+	}
+	s := e.getSession(sandboxID)
+	if s == nil {
+		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q not found", sandboxID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", sandboxID)
+	}
+	changes, err := diffUpper(s.workspace, s.upper)
+	if err != nil {
+		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
+	}
+	files := materializeDiffs(changes)
+	if err := commitChanges(s.workspace, changes); err != nil {
+		return protocol.DiffResult{}, NewError(protocol.CodeIO, "commit changes: %v", err)
+	}
+	e.detachSession(s.id)
+	s.shutdownLocked()
+	return protocol.DiffResult{SandboxID: s.id, Files: files}, nil
+}
+
+func (e *linuxEngine) Kill(ctx context.Context, sandboxID string) error {
+	s := e.detachSession(sandboxID)
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	s.shutdownLocked()
+	s.mu.Unlock()
+	return nil
+}
+
+func (e *linuxEngine) Close() error {
+	e.mu.Lock()
+	sessions := make([]*linuxSession, 0, len(e.sessions))
+	for _, s := range e.sessions {
+		sessions = append(sessions, s)
+	}
+	e.sessions = make(map[string]*linuxSession)
+	e.mu.Unlock()
+	for _, s := range sessions {
+		s.mu.Lock()
+		s.shutdownLocked()
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+// hostThreadCount sums threads owned by uid so RLIMIT_NPROC can cap sandbox tasks
+// without blocking the user's existing processes.
+func hostThreadCount(uid int) int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0
+	}
+	total := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "status"))
+		if err != nil {
+			continue
+		}
+		realUID := -1
+		threads := 0
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "Uid:") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					if v, err := strconv.Atoi(fields[1]); err == nil {
+						realUID = v
+					}
+				}
+			} else if strings.HasPrefix(line, "Threads:") {
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					if v, err := strconv.Atoi(fields[1]); err == nil {
+						threads = v
+					}
+				}
+			}
+		}
+		if realUID == uid {
+			total += threads
+		}
+	}
+	return total
+}
+
+func sensitiveHostPaths() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	candidates := []string{
+		".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure",
+		".netrc", ".npmrc", ".git-credentials", ".bash_history", ".zsh_history",
+		filepath.Join(".config", "gcloud"), filepath.Join(".config", "gh"),
+	}
+	out := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		p := filepath.Join(home, c)
+		if _, err := os.Lstat(p); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}

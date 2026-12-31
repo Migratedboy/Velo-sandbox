@@ -1,0 +1,16 @@
+# Go build outputs
+/build/
+*.test
+
+# Node / TypeScript build outputs
+sdk/typescript/node_modules/
+sdk/typescript/dist/
+sdk/typescript/dist-test/
+*.tgz
+*.log
+
+# Python build outputs
+__pycache__/
+*.py[cod]
+*.egg-info/
+sdk/python/build/

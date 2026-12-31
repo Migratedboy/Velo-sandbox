@@ -1,0 +1,81 @@
+# sandbox-engine (TypeScript SDK)
+
+Promise-based Node.js client (and `sb` CLI) for the local `sandboxd` ephemeral sandbox engine. Works on Linux and macOS with a Unix socket, and on Windows against a WSL2 daemon over loopback TCP.
+
+## Install / build
+
+```bash
+npm install
+npm run build
+```
+
+## Usage
+
+```ts
+import { Sandbox } from "sandbox-engine";
+
+const sb = new Sandbox({ workspace: process.cwd(), runtime: "node" });
+const result = await sb.run("const fs = require('node:fs'); fs.writeFileSync('out.txt', 'ok\\n'); console.log('done');");
+console.log(result.exitCode, result.stdout, result.fileDiffs);
+await sb.commit(); // copies winning changes to the host; or await sb.kill() to discard
+```
+
+`fileDiffs` lists cumulative pending changes in the sandbox at that point. `sb.diff()` fetches them without running code. `sb.kill()` is idempotent. `sb.commit()` and `sb.kill()` clear `sb.id`.
+
+Each `FileDiff` has `path`, `change` (`"added" | "modified" | "deleted"`), `kind` (`"file" | "symlink" | "directory"`), optional octal `mode` (for example `"0755"`), `size`, symlink `target`, UTF-8 `content`, binary `contentBase64`, or `contentOmitted: true` when over the 256 KiB file / 4 MiB total limit. Commit applies files, symlinks with relative in-workspace targets, modes, and empty directories; FIFOs, sockets, and device nodes are ignored.
+
+## Options
+
+```ts
+new Sandbox({
+  workspace: "D:\\proj\\app",        // maps to /mnt/d/proj/app for a WSL2 daemon
+  runtime: "node",                   // "node" | "python" | "bash" | aliases
+  cwd: ".",                          // relative to workspace
+  timeoutMs: 5000,                   // daemon default 5000
+  maxMemoryMiB: 512,                 // daemon default 512
+  maxCpuCores: 1.0,                  // daemon default 1.0 core (+ burst on cgroup v2)
+  endpoint: "tcp://127.0.0.1:7522",  // default on win32; unix:///tmp/sandbox-engine.sock elsewhere
+  token: process.env.SANDBOX_ENGINE_TOKEN,
+  pathStyle: "auto",                 // "auto" | "posix" | "windows"
+});
+```
+
+Environment: `SANDBOX_ENGINE_ENDPOINT`, `SANDBOX_ENGINE_SOCKET` (Unix path), `SANDBOX_ENGINE_TOKEN`.
+
+## Errors
+
+Failures reject with `SandboxError { code, message, requestId? }`. Common codes: `INVALID_REQUEST`, `BAD_REQUEST`, `NOT_FOUND`, `UNSUPPORTED`, `SANDBOX_SETUP`, `UNAUTHORIZED`, `TIMEOUT`, `CONNECTION_ERROR`, `IO_ERROR`, `INTERNAL`.
+
+## CLI (`sb`)
+
+`npm install -g sandbox-engine` (or `npm link` in this folder) installs `sb`. After `npm run build`, run it directly with `node dist/cli.js`.
+
+```bash
+sb run --workspace . --runtime node "console.log('hello')"
+sb run --workspace . --runtime bash --commit "printf 'x\n' > out.txt"
+echo "print(6 * 7)" | sb run --workspace . --runtime python
+sb run --workspace ./proj --runtime node --json "console.log('hi')"
+sb ping --endpoint tcp://127.0.0.1:7522 --token "$SANDBOX_ENGINE_TOKEN"
+```
+
+`sb run` reads code from `-c/--code`, `--file PATH`, positional arguments, or stdin. It writes runtime stdout and stderr through. Changes are discarded by default; `--commit` applies them. `--json` prints `{ "run": ..., "commit": ... }` with `commit: null` on discard. The process exits with the runtime exit code, or 2 for a client or daemon error. Options: `--workspace/-w`, `--runtime/-r`, `--cwd`, `--timeout-ms`, `--memory-mib`, `--cpu`, `--endpoint`, `--token`, `--socket`, `--quiet/-q`. Run `sb help` for the full list.
+
+From Git Bash on Windows, prefix `MSYS_NO_PATHCONV=1` when you pass a WSL-style path (for example `/tmp/sb-ws`), or pass a Windows drive path like `D:\proj\app`.
+
+## Windows + WSL2
+
+From Windows, start the daemon with the sibling Linux binary:
+
+```powershell
+.\build\sandboxd-windows-amd64.exe serve --listen tcp://127.0.0.1:7522 --token $env:SANDBOX_ENGINE_TOKEN
+```
+
+This launches the Linux daemon in WSL2. It also finds a real Linux `node` binary for the Node runtime. If WSL has none, the launcher installs Node.js 22.15.0 once at `~/.local/share/sandbox-engine/node`; use `--wsl-node PATH` to pick a specific binary. You can also run `sandboxd serve --listen tcp://127.0.0.1:7522` inside WSL2 directly. Then from Windows, pass a drive path (`D:\proj\app`) or an UNC path (`\\wsl.localhost\Ubuntu\home\me\proj`). The SDK translates them to the WSL2 daemon paths. Use `pathStyle: "posix"` to pass a path through unchanged.
+
+## Tests
+
+```bash
+npm test
+```
+
+The tests use a local mock daemon and do not require `sandboxd`.

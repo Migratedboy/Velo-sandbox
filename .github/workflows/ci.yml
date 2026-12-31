@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  cross-build:
+    name: Cross-build all platforms
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+      - name: Build matrix
+        run: |
+          GOOS=linux  GOARCH=amd64 go build -o /tmp/sandboxd-linux-amd64  ./cmd/sandboxd
+          GOOS=linux  GOARCH=arm64 go build -o /tmp/sandboxd-linux-arm64  ./cmd/sandboxd
+          GOOS=darwin GOARCH=amd64 go build -o /tmp/sandboxd-darwin-amd64 ./cmd/sandboxd
+          GOOS=darwin GOARCH=arm64 go build -o /tmp/sandboxd-darwin-arm64 ./cmd/sandboxd
+          GOOS=windows GOARCH=amd64 go build -o /tmp/sandboxd-windows-amd64.exe ./cmd/sandboxd
+          echo "all cross-builds OK"
+
+  go-linux:
+    name: Go tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+      - run: go test ./...
+      - run: go vet ./...
+
+  go-macos:
+    name: Go tests (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+      - run: go test ./...
+      - run: go vet ./...
+      - name: Build daemon
+        run: go build -o build/sandboxd ./cmd/sandboxd
+
+  ts-sdk:
+    name: TypeScript SDK
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install and build
+        run: |
+          cd sdk/typescript
+          npm install
+          npm run build
+          npm test
+
+  python-sdk:
+    name: Python SDK
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run tests
+        run: |
+          cd sdk/python
+          PYTHONPATH=src python -m unittest discover -s tests -v
+
+  macos-smoke:
+    name: macOS end-to-end smoke
+    runs-on: macos-latest
+    needs: [go-macos, ts-sdk, python-sdk]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build daemon and SDK
+        run: |
+          go build -o build/sandboxd ./cmd/sandboxd
+          cd sdk/typescript && npm install && npm run build
+      - name: Prepare workspace and secret
+        run: |
+          rm -rf /tmp/sb-ws
+          mkdir -p /tmp/sb-ws/sub
+          printf 'base-a\n' > /tmp/sb-ws/a.txt
+          printf 'keep\n' > /tmp/sb-ws/b.txt
+          printf 'nested\n' > /tmp/sb-ws/sub/c.txt
+          printf 'LOCAL_OK\n' > /tmp/sb-ws/.env
+          printf 'TOPSECRET\n' > /tmp/sb-secret-macos.env
+      - name: Run macOS smoke
+        env:
+          SB_WORKSPACE: /tmp/sb-ws
+          SB_SECRET: /tmp/sb-secret-macos.env
+        run: |
+          ./build/sandboxd serve --listen unix:///tmp/sandbox-engine.sock &
+          DAEMON_PID=$!
+          for i in $(seq 1 30); do
+            if node sdk/typescript/dist/cli.js ping >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          node scripts/live-macos-smoke.mjs
+          RC=$?
+          kill $DAEMON_PID 2>/dev/null || true
+          wait $DAEMON_PID 2>/dev/null || true
+          exit $RC

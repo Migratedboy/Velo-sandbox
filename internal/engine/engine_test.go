@@ -1,0 +1,291 @@
+package engine
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"sandboxengine/internal/protocol"
+)
+
+func TestNewRejectsTooManyProcesses(t *testing.T) {
+	_, err := New(Options{MaxProcesses: MaxProcessesLimit + 1})
+	if err == nil || AsError(err).Code != protocol.CodeSetup {
+		t.Fatalf("New(MaxProcesses too high) = %v, want %s", err, protocol.CodeSetup)
+	}
+}
+
+func TestApplyRunDefaults(t *testing.T) {
+	p := protocol.RunPayload{Code: "echo hi"}
+	if err := applyRunDefaults(&p); err != nil {
+		t.Fatalf("applyRunDefaults: %v", err)
+	}
+	if p.Runtime != "node" {
+		t.Errorf("runtime = %q, want node", p.Runtime)
+	}
+	if p.TimeoutMs != 5000 || p.MaxMemoryMiB != 512 || p.MaxCPUCores != 1.0 || p.CWD != "." {
+		t.Errorf("unexpected defaults: %+v", p)
+	}
+
+	custom := protocol.RunPayload{Code: "x", Runtime: "bash", CWD: "sub/./dir", TimeoutMs: 9000, MaxMemoryMiB: 1024, MaxCPUCores: 2.5}
+	if err := applyRunDefaults(&custom); err != nil {
+		t.Fatalf("applyRunDefaults custom: %v", err)
+	}
+	if custom.TimeoutMs != 9000 || custom.MaxMemoryMiB != 1024 || custom.MaxCPUCores != 2.5 {
+		t.Errorf("custom values changed: %+v", custom)
+	}
+	if custom.CWD != filepath.Clean("sub/dir") {
+		t.Errorf("cwd = %q, want cleaned sub/dir", custom.CWD)
+	}
+}
+
+func TestApplyRunDefaultsRejectsBadInput(t *testing.T) {
+	abs, err := filepath.Abs("x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]protocol.RunPayload{
+		"empty code":    {Code: ""},
+		"huge code":     {Code: strings.Repeat("a", MaxCodeBytes+1)},
+		"small timeout": {Code: "x", TimeoutMs: 1},
+		"large timeout": {Code: "x", TimeoutMs: MaxTimeoutMs + 1},
+		"small memory":  {Code: "x", MaxMemoryMiB: 8},
+		"large memory":  {Code: "x", MaxMemoryMiB: MaxMemoryMiB + 1},
+		"small cpu":     {Code: "x", MaxCPUCores: 0.01},
+		"large cpu":     {Code: "x", MaxCPUCores: 99},
+		"dotdot cwd":    {Code: "x", CWD: ".."},
+		"nested escape": {Code: "x", CWD: "a/../../b"},
+		"absolute cwd":  {Code: "x", CWD: abs},
+	}
+	for name, p := range cases {
+		p := p
+		if err := applyRunDefaults(&p); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+func TestCleanCWD(t *testing.T) {
+	good := map[string]string{"": ".", ".": ".", "sub": "sub", "sub/./dir": filepath.Clean("sub/dir")}
+	for in, want := range good {
+		got, err := cleanCWD(in)
+		if err != nil || got != want {
+			t.Errorf("cleanCWD(%q) = %q, %v; want %q, nil", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"..", "../x", "a/../../b"} {
+		if _, err := cleanCWD(in); err == nil {
+			t.Errorf("cleanCWD(%q): expected error", in)
+		}
+	}
+}
+
+func TestValidateWorkspace(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "ws")
+	state := filepath.Join(root, "state")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := validateWorkspace(ws, state)
+	if err != nil {
+		t.Fatalf("validateWorkspace: %v", err)
+	}
+	wantReal, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != wantReal {
+		t.Errorf("resolved workspace = %q, want %q", got, wantReal)
+	}
+
+	stateInWS := filepath.Join(ws, ".state")
+	if err := os.MkdirAll(stateInWS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateWorkspace(ws, stateInWS); err == nil {
+		t.Error("expected rejection when state directory is inside workspace")
+	}
+	wsInState := filepath.Join(state, "nested-ws")
+	if err := os.MkdirAll(wsInState, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateWorkspace(wsInState, state); err == nil {
+		t.Error("expected rejection when workspace is inside state directory")
+	}
+	if _, err := validateWorkspace("", state); err == nil {
+		t.Error("expected rejection for empty workspace")
+	}
+}
+
+func TestLimitedBuffer(t *testing.T) {
+	b := newLimitedBuffer(4)
+	if n, err := b.Write([]byte("abcdef")); err != nil || n != 6 {
+		t.Fatalf("Write = %d, %v; want 6, nil", n, err)
+	}
+	if _, err := b.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if b.String() != "abcd" || !b.Truncated() {
+		t.Fatalf("buffer = %q truncated=%v; want abcd, true", b.String(), b.Truncated())
+	}
+}
+
+func TestRuntimeEnvHasNoHostSecrets(t *testing.T) {
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "host-secret")
+	rt := Runtime{Name: "node", Exe: "/opt/node/bin/node", Dir: "/opt/node/bin"}
+	env := runtimeEnv(rt, "/sandbox/work", "/sandbox/tmp")
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "host-secret") || strings.Contains(joined, "AWS_SECRET_ACCESS_KEY") {
+		t.Fatalf("host secret leaked into runtime env: %v", env)
+	}
+	for _, want := range []string{"HOME=/sandbox/work", "TMPDIR=/sandbox/tmp", "SANDBOXED=1"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("env missing %q: %v", want, env)
+		}
+	}
+	if !strings.HasPrefix(joined, "PATH=/opt/node/bin") && !strings.Contains(joined, "PATH=/opt/node/bin"+string(os.PathListSeparator)) {
+		t.Errorf("env PATH does not start with runtime dir: %v", env)
+	}
+}
+
+func TestDiffTreesAndMaterializeDiffs(t *testing.T) {
+	base := t.TempDir()
+	work := t.TempDir()
+	write := func(root, rel, content string) {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(base, "a.txt", "one")
+	write(base, "b.txt", "two")
+	write(base, "sub/c.txt", "three")
+	write(work, "a.txt", "one-changed")
+	write(work, "sub/c.txt", "three")
+	write(work, "new.txt", "new-file")
+	write(work, "binary.bin", "\x00\x01\x02")
+
+	changes, err := diffTrees(base, work)
+	if err != nil {
+		t.Fatalf("diffTrees: %v", err)
+	}
+	byPath := map[string]rawChange{}
+	for _, ch := range changes {
+		byPath[ch.Path] = ch
+	}
+	if len(byPath) != 4 {
+		t.Fatalf("changes = %+v, want 4 entries", changes)
+	}
+	if byPath["a.txt"].Change != "modified" || byPath["new.txt"].Change != "added" || byPath["b.txt"].Change != "deleted" || byPath["binary.bin"].Change != "added" {
+		t.Fatalf("unexpected changes: %+v", byPath)
+	}
+	if _, ok := byPath["sub/c.txt"]; ok {
+		t.Fatal("unchanged file should not be reported")
+	}
+
+	diffs := materializeDiffs(changes)
+	diffByPath := map[string]protocol.FileDiff{}
+	for _, d := range diffs {
+		diffByPath[d.Path] = d
+	}
+	if diffByPath["a.txt"].Content != "one-changed" || diffByPath["a.txt"].Size != int64(len("one-changed")) {
+		t.Errorf("a.txt diff = %+v", diffByPath["a.txt"])
+	}
+	if diffByPath["new.txt"].Content != "new-file" {
+		t.Errorf("new.txt diff = %+v", diffByPath["new.txt"])
+	}
+	if diffByPath["binary.bin"].ContentBase64 != "AAEC" || diffByPath["binary.bin"].Content != "" || diffByPath["binary.bin"].ContentOmitted {
+		t.Errorf("binary.bin diff = %+v", diffByPath["binary.bin"])
+	}
+	if diffByPath["a.txt"].Kind != "file" || diffByPath["a.txt"].Mode == "" {
+		t.Errorf("a.txt metadata = %+v", diffByPath["a.txt"])
+	}
+	if diffByPath["b.txt"].Change != "deleted" {
+		t.Errorf("b.txt diff = %+v", diffByPath["b.txt"])
+	}
+}
+
+func TestCommitChanges(t *testing.T) {
+	ws := t.TempDir()
+	src := t.TempDir()
+	write := func(root, rel, content string) {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(ws, "old.txt", "old")
+	write(ws, "del.txt", "bye")
+	write(src, "old.txt", "new")
+	write(src, "added.txt", "new-file")
+
+	changes := []rawChange{
+		{Path: "old.txt", Change: "modified", Src: filepath.Join(src, "old.txt")},
+		{Path: "del.txt", Change: "deleted"},
+		{Path: "added.txt", Change: "added", Src: filepath.Join(src, "added.txt")},
+		{Path: "nested/dir/file.txt", Change: "added", Src: filepath.Join(src, "added.txt")},
+	}
+	if err := commitChanges(ws, changes); err != nil {
+		t.Fatalf("commitChanges: %v", err)
+	}
+	read := func(rel string) string {
+		data, err := os.ReadFile(filepath.Join(ws, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(data)
+	}
+	if got := read("old.txt"); got != "new" {
+		t.Errorf("old.txt = %q, want new", got)
+	}
+	if got := read("added.txt"); got != "new-file" {
+		t.Errorf("added.txt = %q, want new-file", got)
+	}
+	if got := read("nested/dir/file.txt"); got != "new-file" {
+		t.Errorf("nested/dir/file.txt = %q, want new-file", got)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "del.txt")); !os.IsNotExist(err) {
+		t.Errorf("del.txt should be removed, stat err = %v", err)
+	}
+
+	// Path traversal and non-regular overwrite targets must be refused.
+	if err := commitChanges(ws, []rawChange{{Path: "../escape.txt", Change: "added", Src: filepath.Join(src, "added.txt")}}); err == nil {
+		t.Error("expected traversal refusal")
+	}
+	blockedDir := filepath.Join(ws, "blocked")
+	if err := os.MkdirAll(blockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitChanges(ws, []rawChange{{Path: "blocked", Change: "added", Src: filepath.Join(src, "added.txt")}}); err == nil {
+		t.Error("expected refusal to overwrite a directory")
+	}
+	srcDir := filepath.Join(src, "adir")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitChanges(ws, []rawChange{{Path: "from-dir", Change: "added", Src: srcDir}}); err == nil {
+		t.Error("expected refusal to commit a non-regular source")
+	}
+}
+
+func TestSafeRelPath(t *testing.T) {
+	for _, p := range []string{"", ".", "..", "../x", "a/../../b"} {
+		if _, err := safeRelPath(p); err == nil {
+			t.Errorf("safeRelPath(%q): expected error", p)
+		}
+	}
+	if got, err := safeRelPath("a/b.txt"); err != nil || got != filepath.Clean("a/b.txt") {
+		t.Errorf("safeRelPath(a/b.txt) = %q, %v", got, err)
+	}
+}

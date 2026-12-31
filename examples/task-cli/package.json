@@ -1,0 +1,16 @@
+{
+  "name": "task-cli",
+  "version": "1.0.0",
+  "description": "Small offline task manager CLI with JSON file storage.",
+  "type": "module",
+  "bin": {
+    "task": "./bin/task.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

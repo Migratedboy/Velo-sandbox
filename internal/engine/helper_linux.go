@@ -1,0 +1,230 @@
+//go:build linux
+
+package engine
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+type linuxChildConfig struct {
+	Workspace       string   `json:"workspace"`
+	Merged          string   `json:"merged"`
+	Upper           string   `json:"upper"`
+	Work            string   `json:"work"`
+	Scratch         string   `json:"scratch"`
+	CWD             string   `json:"cwd"`
+	Exe             string   `json:"exe"`
+	ExeName         string   `json:"exeName"`
+	Args            []string `json:"args"`
+	Env             []string `json:"env"`
+	RuntimeRoot     string   `json:"runtimeRoot"`
+	SensitivePaths  []string `json:"sensitivePaths"`
+	MemoryMiB       int      `json:"memoryMiB"`
+	CPUCores        float64  `json:"cpuCores"`
+	TimeoutMs       int      `json:"timeoutMs"`
+	NProcLimit      int      `json:"nprocLimit"`
+	AllowDegradedFS bool     `json:"allowDegradedFS"`
+	ForceDegradedFS bool     `json:"forceDegradedFS"`
+}
+
+// RunLinuxChild is the hidden helper entry point. The parent starts it with
+// clone flags for user, mount, PID, net, IPC, and UTS namespaces. The helper
+// builds the overlay, applies Landlock and seccomp, then execs the runtime as PID 1.
+func helperDebug(format string, args ...any) {
+	if os.Getenv("SANDBOX_DEBUG") == "1" {
+		fmt.Fprintf(os.Stderr, "sandbox debug: "+format+"\n", args...)
+	}
+}
+
+func RunLinuxChild() int {
+	helperDebug("helper start pid=%d uid=%d", os.Getpid(), os.Getuid())
+	raw := os.Getenv("SANDBOX_CHILD_CONFIG")
+	data, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		childFail(fmt.Errorf("decode config: %w", err))
+	}
+	var cfg linuxChildConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		childFail(fmt.Errorf("parse config: %w", err))
+	}
+	if err := setupLinuxChild(&cfg); err != nil {
+		childFail(err)
+	}
+	argv := append([]string{cfg.ExeName}, cfg.Args...)
+	helperDebug("exec %s", cfg.Exe)
+	if err := syscall.Exec(cfg.Exe, argv, cfg.Env); err != nil {
+		childFail(fmt.Errorf("exec %s: %w", cfg.Exe, err))
+	}
+	return 0
+}
+
+func childFail(err error) {
+	fmt.Fprintf(os.Stderr, "sandbox setup error: %v\n", err)
+	os.Exit(126)
+}
+
+func setupLinuxChild(cfg *linuxChildConfig) error {
+	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
+		return fmt.Errorf("make mounts private: %w", err)
+	}
+	helperDebug("mounts private ok")
+
+	overlayOpts := fmt.Sprintf(
+		"lowerdir=%s,upperdir=%s,workdir=%s,userxattr",
+		escapeOverlayOption(cfg.Workspace),
+		escapeOverlayOption(cfg.Upper),
+		escapeOverlayOption(cfg.Work),
+	)
+	if err := syscall.Mount("overlay", cfg.Merged, "overlay", syscall.MS_NOSUID|syscall.MS_NODEV, overlayOpts); err != nil {
+		return fmt.Errorf("mount overlay: %w", err)
+	}
+	helperDebug("overlay ok")
+
+	scratchOpts := fmt.Sprintf("size=%dm,mode=1777", LinuxDefaultScratchMiB)
+	if err := syscall.Mount("tmpfs", cfg.Scratch, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, scratchOpts); err != nil {
+		return fmt.Errorf("mount scratch tmpfs: %w", err)
+	}
+	helperDebug("scratch ok")
+
+	if err := syscall.Mount("proc", "/proc", "proc", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, ""); err != nil {
+		return fmt.Errorf("mount /proc: %w", err)
+	}
+	helperDebug("proc ok")
+	if err := syscall.Sethostname([]byte("sandbox")); err != nil {
+		return fmt.Errorf("set hostname: %w", err)
+	}
+	helperDebug("hostname ok")
+
+	// Filesystem allowlist: only runtime/system paths (read+exec), /dev, and
+	// the overlay workspace + scratch tmpfs (read+write). $HOME, other .env
+	// files, ~/.ssh, and ~/.aws are outside the allowlist.
+	abi, err := landlockABI()
+	if err != nil {
+		return fmt.Errorf("landlock probe: %w", err)
+	}
+	if cfg.ForceDegradedFS {
+		abi = 0
+	}
+	if abi >= 1 {
+		roDirs := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/sys", cfg.RuntimeRoot}
+		if err := applyLandlock(roDirs, []string{cfg.Merged, cfg.Scratch}, "/dev"); err != nil {
+			if !cfg.AllowDegradedFS {
+				return fmt.Errorf("landlock: %w", err)
+			}
+			if maskErr := applyMaskMounts(cfg.SensitivePaths); maskErr != nil {
+				return fmt.Errorf("path masks: %w", maskErr)
+			}
+		}
+	} else {
+		if !cfg.AllowDegradedFS {
+			return errors.New("Landlock LSM is not available; set allowDegradedFS to use path masks only")
+		}
+		if err := applyMaskMounts(cfg.SensitivePaths); err != nil {
+			return fmt.Errorf("path masks: %w", err)
+		}
+	}
+
+	helperDebug("landlock stage done (abi=%d)", abi)
+	if err := applyChildRlimits(cfg); err != nil {
+		return err
+	}
+	helperDebug("rlimits ok")
+
+	workDir := filepath.Join(cfg.Merged, filepath.FromSlash(cfg.CWD))
+	info, err := os.Stat(workDir)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("working directory %q is not available in the sandbox", cfg.CWD)
+	}
+	if err := os.Chdir(workDir); err != nil {
+		return fmt.Errorf("chdir %s: %w", workDir, err)
+	}
+
+	helperDebug("cwd ok: %s", workDir)
+	if err := installSeccomp(); err != nil {
+		return err
+	}
+	helperDebug("seccomp ok")
+	return nil
+}
+
+func escapeOverlayOption(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\\' || r == ',' || r == ':' {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// applyMaskMounts is the degraded fallback for kernels without Landlock.
+// It hides known credential paths, but it is weaker than Landlock.
+func applyMaskMounts(paths []string) error {
+	for _, p := range paths {
+		info, err := os.Lstat(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			if err := syscall.Mount("tmpfs", p, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "size=1m,mode=000"); err != nil {
+				return fmt.Errorf("mask %s: %w", p, err)
+			}
+			continue
+		}
+		if info.Mode().IsRegular() {
+			if err := syscall.Mount("/dev/null", p, "", syscall.MS_BIND, ""); err != nil {
+				return fmt.Errorf("mask %s: %w", p, err)
+			}
+		}
+	}
+	return nil
+}
+
+func setRLimit(resource int, cur, max uint64) error {
+	if max != ^uint64(0) && cur > max {
+		cur = max
+	}
+	return syscall.Setrlimit(resource, &syscall.Rlimit{Cur: cur, Max: max})
+}
+
+func applyChildRlimits(cfg *linuxChildConfig) error {
+	if err := setRLimit(syscall.RLIMIT_CORE, 0, 0); err != nil {
+		return fmt.Errorf("set RLIMIT_CORE: %w", err)
+	}
+	if err := setRLimit(syscall.RLIMIT_NOFILE, 256, 256); err != nil {
+		return fmt.Errorf("set RLIMIT_NOFILE: %w", err)
+	}
+	const fsize = uint64(256 << 20)
+	if err := setRLimit(syscall.RLIMIT_FSIZE, fsize, fsize); err != nil {
+		return fmt.Errorf("set RLIMIT_FSIZE: %w", err)
+	}
+	cpuSoft := uint64((cfg.TimeoutMs+999)/1000) + 1
+	if err := setRLimit(syscall.RLIMIT_CPU, cpuSoft, cpuSoft+1); err != nil {
+		return fmt.Errorf("set RLIMIT_CPU: %w", err)
+	}
+	// RLIMIT_NPROC is 6 on Linux; Go's syscall package omits the constant.
+	const rlimitNProc = 6
+	var cur syscall.Rlimit
+	if err := syscall.Getrlimit(rlimitNProc, &cur); err != nil {
+		return fmt.Errorf("get RLIMIT_NPROC: %w", err)
+	}
+	nproc := uint64(cfg.NProcLimit)
+	if cur.Max != ^uint64(0) && nproc > cur.Max {
+		nproc = cur.Max
+	}
+	if err := setRLimit(rlimitNProc, nproc, nproc); err != nil {
+		return fmt.Errorf("set RLIMIT_NPROC: %w", err)
+	}
+	return nil
+}

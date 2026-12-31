@@ -1,0 +1,386 @@
+//go:build darwin
+
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"sandboxengine/internal/protocol"
+)
+
+const darwinSeatbeltWarning = "macOS Seatbelt backend: RAM/CPU caps are not hard-enforced; use the microVM backend for hostile code"
+
+type darwinEngine struct {
+	opts        Options
+	stateDir    string
+	sessionsDir string
+
+	mu       sync.Mutex
+	sessions map[string]*darwinSession
+}
+
+type darwinSession struct {
+	engine    *darwinEngine
+	id        string
+	workspace string
+	dir       string
+	work      string
+	scratch   string
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	pool   *warmPool
+	closed bool
+}
+
+type darwinWarmKey struct {
+	Runtime string            `json:"r"`
+	CWD     string            `json:"c"`
+	Env     map[string]string `json:"env,omitempty"`
+}
+
+func (k darwinWarmKey) String() string {
+	b, _ := json.Marshal(k)
+	return string(b)
+}
+
+func newPlatformEngine(opts Options) (Engine, error) {
+	opts = opts.withDefaults()
+	abs, err := filepath.Abs(opts.StateDir)
+	if err != nil {
+		return nil, NewError(protocol.CodeSetup, "state directory: %v", err)
+	}
+	if err := os.MkdirAll(abs, 0o700); err != nil {
+		return nil, NewError(protocol.CodeSetup, "create state directory: %v", err)
+	}
+	opts.StateDir = abs
+	sessionsDir := filepath.Join(abs, "sessions")
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		return nil, NewError(protocol.CodeSetup, "create sessions directory: %v", err)
+	}
+	cleanStaleSessions(sessionsDir, 24)
+	return &darwinEngine{
+		opts:        opts,
+		stateDir:    abs,
+		sessionsDir: sessionsDir,
+		sessions:    make(map[string]*darwinSession),
+	}, nil
+}
+
+func (e *darwinEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol.RunResult, error) {
+	if err := applyRunDefaults(&p); err != nil {
+		return protocol.RunResult{}, err
+	}
+	rt, err := resolveRuntime(p.Runtime)
+	if err != nil {
+		return protocol.RunResult{}, err
+	}
+	p.Runtime = rt.Name
+
+	var s *darwinSession
+	isNew := false
+	if strings.TrimSpace(p.SandboxID) == "" {
+		ws, err := validateWorkspace(p.Workspace, e.stateDir)
+		if err != nil {
+			return protocol.RunResult{}, err
+		}
+		if err := validateCWD(ws, p.CWD); err != nil {
+			return protocol.RunResult{}, err
+		}
+		s, err = e.createSession(ws)
+		if err != nil {
+			return protocol.RunResult{}, err
+		}
+		isNew = true
+	} else {
+		s = e.getSession(p.SandboxID)
+		if s == nil {
+			return protocol.RunResult{}, NewError(protocol.CodeNotFound, "sandbox %q not found", p.SandboxID)
+		}
+	}
+
+	key := darwinWarmKey{Runtime: rt.Name, CWD: p.CWD, Env: p.Env}
+	res, err := s.run(ctx, p, key.String())
+	if err != nil && isNew {
+		e.destroySession(s.id)
+	}
+	return res, err
+}
+
+func (e *darwinEngine) createSession(workspace string) (*darwinSession, error) {
+	id := newSessionID()
+	dir := filepath.Join(e.sessionsDir, id)
+	work := filepath.Join(dir, "work")
+	scratch := filepath.Join(dir, "scratch")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, NewError(protocol.CodeSetup, "create sandbox directory: %v", err)
+	}
+	if err := cloneWorkspace(workspace, work); err != nil {
+		_ = forceRemoveAll(dir)
+		return nil, NewError(protocol.CodeSetup, "clone workspace: %v", err)
+	}
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		_ = forceRemoveAll(dir)
+		return nil, NewError(protocol.CodeSetup, "create scratch directory: %v", err)
+	}
+	s := &darwinSession{
+		engine:    e,
+		id:        id,
+		workspace: workspace,
+		dir:       dir,
+		work:      work,
+		scratch:   scratch,
+	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.pool = newWarmPool(s.ctx, e.opts.WarmPoolSize, e.opts.WarmDelay, func(pctx context.Context, key string) (*warmWorker, error) {
+		return e.spawnDarwin(pctx, s, key)
+	})
+	e.mu.Lock()
+	e.sessions[id] = s
+	e.mu.Unlock()
+	return s, nil
+}
+
+func (e *darwinEngine) getSession(id string) *darwinSession {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sessions[id]
+}
+
+func (e *darwinEngine) detachSession(id string) *darwinSession {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.sessions[id]
+	delete(e.sessions, id)
+	return s
+}
+
+func (e *darwinEngine) destroySession(id string) {
+	s := e.detachSession(id)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.shutdownLocked()
+	s.mu.Unlock()
+}
+
+func (s *darwinSession) shutdownLocked() {
+	if s.closed {
+		return
+	}
+	s.closed = true
+	s.cancel()
+	s.pool.Close()
+	_ = forceRemoveAll(s.dir)
+}
+
+func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key string) (protocol.RunResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return protocol.RunResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", s.id)
+	}
+	if err := validateCWD(s.workspace, p.CWD); err != nil {
+		return protocol.RunResult{}, err
+	}
+
+	started := time.Now()
+	w := s.pool.Acquire(key)
+	warmHit := w != nil
+	if w == nil {
+		var err error
+		w, err = s.engine.spawnDarwin(ctx, s, key)
+		if err != nil {
+			return protocol.RunResult{}, err
+		}
+	}
+	warnings := append([]string(nil), w.warnings...)
+	outcome := runWarmWorker(ctx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond)
+	elapsed := time.Since(started)
+	if outcome.err != nil {
+		return protocol.RunResult{}, outcome.err
+	}
+
+	changes, err := diffTrees(s.workspace, s.work)
+	if err != nil {
+		return protocol.RunResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
+	}
+	diffs := materializeDiffs(changes)
+	s.pool.Replenish(key)
+
+	return protocol.RunResult{
+		SandboxID:  s.id,
+		Stdout:     outcome.stdout,
+		Stderr:     outcome.stderr,
+		ExitCode:   outcome.exitCode,
+		DurationMs: roundMs(elapsed),
+		TimedOut:   outcome.timedOut,
+		Truncated:  outcome.truncated,
+		WarmHit:    warmHit,
+		Warnings:   warnings,
+		FileDiffs:  diffs,
+	}, nil
+}
+
+func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key string) (*warmWorker, error) {
+	var k darwinWarmKey
+	if err := json.Unmarshal([]byte(key), &k); err != nil {
+		return nil, NewError(protocol.CodeInternal, "decode warm key: %v", err)
+	}
+	rt, err := resolveRuntime(k.Runtime)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCWD(s.workspace, k.CWD); err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
+		return nil, NewError(protocol.CodeUnsupported, "macOS sandbox-exec is not available; install a macOS release with Seatbelt or use the microVM backend")
+	}
+	workDir := filepath.Join(s.work, filepath.FromSlash(k.CWD))
+	profile := darwinProfile(s.work, s.scratch, rt.Prefix)
+
+	args := append([]string{"-p", profile, rt.Real}, rt.Args...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
+	cmd.Dir = workDir
+	cmd.Env = mergeRuntimeEnv(runtimeEnv(rt, s.work, s.scratch), k.Env)
+	cmd.SysProcAttr = darwinSysProcAttr()
+
+	warnings := []string{darwinSeatbeltWarning}
+	w, err := newWarmWorker(cmd, nil, warnings)
+	if err != nil {
+		return nil, NewError(protocol.CodeSetup, "start sandbox-exec: %v", err)
+	}
+	return w, nil
+}
+
+func darwinProfile(work, scratch, runtimeRoot string) string {
+	var b strings.Builder
+	q := func(p string) string { return sbplQuote(p) }
+	b.WriteString("(version 1)\n")
+	b.WriteString("(deny default)\n")
+	b.WriteString("(allow process*)\n")
+	b.WriteString("(allow signal (target self))\n")
+	b.WriteString("(allow sysctl-read)\n")
+	b.WriteString("(allow mach-lookup)\n")
+	b.WriteString("(allow file-read-metadata)\n")
+	b.WriteString("(allow file-map-executable)\n")
+	b.WriteString("(allow file-read*\n")
+	b.WriteString("  (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\")\n")
+	b.WriteString("  (subpath \"/Library\") (subpath \"/private/etc\") (subpath \"/dev\")\n")
+	b.WriteString("  (subpath \"/private/var/db\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\")\n")
+	b.WriteString("  (subpath " + q(runtimeRoot) + ") (subpath " + q(work) + ") (subpath " + q(scratch) + "))\n")
+	b.WriteString("(allow file-write* (subpath " + q(work) + ") (subpath " + q(scratch) + ") (literal \"/dev/null\"))\n")
+	b.WriteString("(deny network*)\n")
+	return b.String()
+}
+
+func sbplQuote(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	return `"` + s + `"`
+}
+
+func cloneWorkspace(src, dst string) error {
+	// APFS clonefile via cp -c is copy-on-write and near-instant.
+	if err := runCommandChecked("cp", "-c", "-R", src, dst); err == nil {
+		return nil
+	}
+	_ = forceRemoveAll(dst)
+	if err := runCommandChecked("cp", "-R", src, dst); err != nil {
+		return err
+	}
+	return nil
+}
+
+func runCommandChecked(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (e *darwinEngine) Diff(ctx context.Context, sandboxID string) (protocol.DiffResult, error) {
+	if strings.TrimSpace(sandboxID) == "" {
+		return protocol.DiffResult{}, NewError(protocol.CodeInvalid, "sandboxId is required")
+	}
+	s := e.getSession(sandboxID)
+	if s == nil {
+		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q not found", sandboxID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", sandboxID)
+	}
+	changes, err := diffTrees(s.workspace, s.work)
+	if err != nil {
+		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
+	}
+	return protocol.DiffResult{SandboxID: s.id, Files: materializeDiffs(changes)}, nil
+}
+
+func (e *darwinEngine) Commit(ctx context.Context, sandboxID string) (protocol.DiffResult, error) {
+	if strings.TrimSpace(sandboxID) == "" {
+		return protocol.DiffResult{}, NewError(protocol.CodeInvalid, "sandboxId is required")
+	}
+	s := e.getSession(sandboxID)
+	if s == nil {
+		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q not found", sandboxID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", sandboxID)
+	}
+	changes, err := diffTrees(s.workspace, s.work)
+	if err != nil {
+		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
+	}
+	files := materializeDiffs(changes)
+	if err := commitChanges(s.workspace, changes); err != nil {
+		return protocol.DiffResult{}, NewError(protocol.CodeIO, "commit changes: %v", err)
+	}
+	e.detachSession(s.id)
+	s.shutdownLocked()
+	return protocol.DiffResult{SandboxID: s.id, Files: files}, nil
+}
+
+func (e *darwinEngine) Kill(ctx context.Context, sandboxID string) error {
+	s := e.detachSession(sandboxID)
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	s.shutdownLocked()
+	s.mu.Unlock()
+	return nil
+}
+
+func (e *darwinEngine) Close() error {
+	e.mu.Lock()
+	sessions := make([]*darwinSession, 0, len(e.sessions))
+	for _, s := range e.sessions {
+		sessions = append(sessions, s)
+	}
+	e.sessions = make(map[string]*darwinSession)
+	e.mu.Unlock()
+	for _, s := range sessions {
+		s.mu.Lock()
+		s.shutdownLocked()
+		s.mu.Unlock()
+	}
+	return nil
+}
