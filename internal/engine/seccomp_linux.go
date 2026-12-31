@@ -36,7 +36,7 @@ func prctlNoNewPrivs() error {
 // installSeccomp blocks networking, mount/namespace changes, tracing, modules,
 // io_uring, device-node creation, and other escape primitives.
 // The filter is a denylist so normal runtimes (Node, Python, Bash) keep working.
-func installSeccomp() error {
+func installSeccomp(allowNet bool) error {
 	if err := prctlNoNewPrivs(); err != nil {
 		return err
 	}
@@ -60,15 +60,19 @@ func installSeccomp() error {
 		syscall.SockFilter{Code: bpfRET | bpfK, K: seccompRetKillProc},
 		syscall.SockFilter{Code: bpfLD | bpfW | bpfABS, K: 0}, // nr
 	)
-	// Allow socket(2) only for AF_UNIX (local pipes/sockets); deny other domains.
-	// seccomp_data.args[0] is at offset 16.
-	const afUnix = 1
-	filters = append(filters,
-		syscall.SockFilter{Code: bpfJMP | bpfJEQ | bpfK, Jt: 0, Jf: 2, K: uint32(sysSocket)},
-		syscall.SockFilter{Code: bpfLD | bpfW | bpfABS, K: 16}, // arg0 = domain
-		syscall.SockFilter{Code: bpfJMP | bpfJEQ | bpfK, Jt: uint8(len(denied) + 1), Jf: uint8(len(denied) + 2), K: afUnix},
-		syscall.SockFilter{Code: bpfLD | bpfW | bpfABS, K: 0}, // reload nr for denied checks
-	)
+	// Allow socket(2) domains: AF_UNIX always; AF_INET/AF_INET6 only when
+	// networkAllow is set, so the sandbox can reach approved targets.
+	if !allowNet {
+		// Allow socket(2) only for AF_UNIX (local pipes/sockets); deny other domains.
+		// seccomp_data.args[0] is at offset 16.
+		const afUnix = 1
+		filters = append(filters,
+			syscall.SockFilter{Code: bpfJMP | bpfJEQ | bpfK, Jt: 0, Jf: 2, K: uint32(sysSocket)},
+			syscall.SockFilter{Code: bpfLD | bpfW | bpfABS, K: 16}, // arg0 = domain
+			syscall.SockFilter{Code: bpfJMP | bpfJEQ | bpfK, Jt: uint8(len(denied) + 1), Jf: uint8(len(denied) + 2), K: afUnix},
+			syscall.SockFilter{Code: bpfLD | bpfW | bpfABS, K: 0}, // reload nr for denied checks
+		)
+	}
 	// Layout after the checks: ALLOW, then ERRNO. A matching check jumps over
 	// ALLOW (and later checks) directly to ERRNO; non-matches fall through to ALLOW.
 	for i, nr := range denied {

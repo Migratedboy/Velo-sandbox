@@ -71,7 +71,8 @@ type linuxWarmKey struct {
 	CPUCores  float64           `json:"cpu"`
 	Env       map[string]string `json:"env,omitempty"`
 	Secrets   []string          `json:"sec,omitempty"`
-	Volumes   []protocol.Volume `json:"vol,omitempty"`
+	Volumes      []protocol.Volume `json:"vol,omitempty"`
+	NetworkAllow []string          `json:"net,omitempty"`
 }
 
 func (k linuxWarmKey) String() string {
@@ -145,7 +146,7 @@ func (e *linuxEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol.
 		}
 	}
 
-	key := linuxWarmKey{Runtime: rt.Name, CWD: p.CWD, TimeoutMs: p.TimeoutMs, MemoryMiB: p.MaxMemoryMiB, CPUCores: p.MaxCPUCores, Env: p.Env, Secrets: p.Secrets, Volumes: p.Volumes}
+	key := linuxWarmKey{Runtime: rt.Name, CWD: p.CWD, TimeoutMs: p.TimeoutMs, MemoryMiB: p.MaxMemoryMiB, CPUCores: p.MaxCPUCores, Env: p.Env, Secrets: p.Secrets, Volumes: p.Volumes, NetworkAllow: p.NetworkAllow}
 	res, err := s.run(ctx, p, rt, key.String(), nil)
 	if err != nil && isNew {
 		e.destroySession(s.id)
@@ -185,7 +186,7 @@ func (e *linuxEngine) RunStream(ctx context.Context, p protocol.RunPayload, onCh
 		}
 	}
 
-	key := linuxWarmKey{Runtime: rt.Name, CWD: p.CWD, TimeoutMs: p.TimeoutMs, MemoryMiB: p.MaxMemoryMiB, CPUCores: p.MaxCPUCores, Env: p.Env, Secrets: p.Secrets, Volumes: p.Volumes}
+	key := linuxWarmKey{Runtime: rt.Name, CWD: p.CWD, TimeoutMs: p.TimeoutMs, MemoryMiB: p.MaxMemoryMiB, CPUCores: p.MaxCPUCores, Env: p.Env, Secrets: p.Secrets, Volumes: p.Volumes, NetworkAllow: p.NetworkAllow}
 	res, err := s.run(ctx, p, rt, key.String(), onChunk)
 	if err != nil && isNew {
 		e.destroySession(s.id)
@@ -378,6 +379,7 @@ func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key strin
 		RuntimeRoot:     rt.Prefix,
 		SensitivePaths:  e.sensitive,
 		Volumes:         k.Volumes,
+		NetworkAllow:    k.NetworkAllow,
 		MemoryMiB:       k.MemoryMiB,
 		CPUCores:        k.CPUCores,
 		TimeoutMs:       k.TimeoutMs,
@@ -443,6 +445,30 @@ func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key strin
 	}
 	if err != nil {
 		return nil, NewError(protocol.CodeSetup, "start sandbox helper: %v", err)
+	}
+
+	// Linux egress filtering: bridge the child netns to the host with pasta and
+	// let the helper install nftables rules for the approved targets.
+	if len(k.NetworkAllow) > 0 {
+		if pastaPath, perr := exec.LookPath("pasta"); perr == nil {
+			pastaCmd := exec.Command(pastaPath, "--netns", fmt.Sprintf("/proc/%d/ns/net", cmd.Process.Pid), "-q", "-f")
+			pastaCmd.Stdout = nil
+			pastaCmd.Stderr = nil
+			if perr := pastaCmd.Start(); perr == nil {
+				origCleanup := w.cleanup
+				w.cleanup = func() {
+					if pastaCmd.Process != nil {
+						_ = pastaCmd.Process.Kill()
+					}
+					_ = pastaCmd.Wait()
+					origCleanup()
+				}
+			} else {
+				warnings = append(warnings, "pasta failed to start: "+perr.Error())
+			}
+		} else {
+			warnings = append(warnings, "pasta not found; networkAllow ignored on Linux")
+		}
 	}
 	return w, nil
 }

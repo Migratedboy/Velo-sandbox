@@ -29,6 +29,7 @@ type linuxChildConfig struct {
 	RuntimeRoot     string            `json:"runtimeRoot"`
 	SensitivePaths  []string          `json:"sensitivePaths"`
 	Volumes         []protocol.Volume `json:"volumes,omitempty"`
+	NetworkAllow    []string          `json:"networkAllow,omitempty"`
 	MemoryMiB       int               `json:"memoryMiB"`
 	CPUCores        float64           `json:"cpuCores"`
 	TimeoutMs       int               `json:"timeoutMs"`
@@ -163,6 +164,12 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 	}
 
 	helperDebug("landlock stage done (abi=%d)", abi)
+	if len(cfg.NetworkAllow) > 0 {
+		if err := setupLinuxNetwork(cfg.NetworkAllow); err != nil {
+			// Do not fail the sandbox; log and continue with whatever network exists.
+			helperDebug("network setup failed: %v", err)
+		}
+	}
 	if err := applyChildRlimits(cfg); err != nil {
 		return err
 	}
@@ -178,7 +185,7 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 	}
 
 	helperDebug("cwd ok: %s", workDir)
-	if err := installSeccomp(); err != nil {
+	if err := installSeccomp(len(cfg.NetworkAllow) > 0); err != nil {
 		return err
 	}
 	helperDebug("seccomp ok")
