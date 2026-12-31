@@ -44,7 +44,7 @@ sb.commit()  # apply changed files to the host; or sb.kill() to discard them
 
 Endpoint resolution order: `endpoint`, `socket_path`, `SANDBOX_ENGINE_ENDPOINT`, `SANDBOX_ENGINE_SOCKET`, then `tcp://127.0.0.1:7522` on Windows or `unix:///tmp/velo-sandbox.sock` elsewhere.
 
-`run(code, runtime=..., cwd=..., timeout_ms=..., max_memory_mib=..., max_cpu_cores=...)` returns `RunResult` with snake_case fields: `sandbox_id`, `stdout`, `stderr`, `exit_code`, `duration_ms`, `timed_out`, `truncated`, `warm_hit`, `warnings`, `file_diffs`. Each `FileDiff` has `path`, `change`, `size`, `content`, `content_omitted`, `kind` (`file`, `symlink`, or `directory`; defaults to `file`), `mode` (octal text), `target` (symlink destination), and `content_base64` (raw bytes for binary files within the content limit). Errors raise `SandboxError` with `code`, `message`, and `request_id`.
+`run(code, runtime=..., cwd=..., timeout_ms=..., max_memory_mib=..., max_cpu_cores=...)` returns `RunResult` with snake_case fields: `sandbox_id`, `stdout`, `stderr`, `exit_code`, `duration_ms`, `timed_out`, `truncated`, `warm_hit`, `warnings`, `file_diffs`. Each `FileDiff` has `path`, `change`, `size`, `content`, `content_omitted`, `kind` (`file`, `symlink`, or `directory`; defaults to `file`), `mode` (octal text), `target` (symlink destination), and `content_base64` (raw bytes for binary files within the content limit). Errors raise `SandboxError` with `code`, `message`, and `request_id`. Common codes: `INVALID_REQUEST`, `BAD_REQUEST`, `NOT_FOUND`, `UNSUPPORTED`, `SANDBOX_SETUP`, `UNAUTHORIZED`, `IO_ERROR`, `TIMEOUT`, `CONNECTION_ERROR`, `INTERNAL`, `CONFLICT`.
 
 ## Test
 
@@ -56,3 +56,5 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 Set `PYTHONPATH=/mnt/d/new\ project/sdk/python/src` inside WSL2 to use the package without installing it.
 
 To install the wheel locally, run `python3 -m pip install .` or build a wheel with `setuptools.build_meta` and install it with pip.
+
+The daemon also supports `--audit-log FILE` to append one JSON audit line per request.

@@ -52,9 +52,11 @@ new Sandbox({
 
 Environment: `SANDBOX_ENGINE_ENDPOINT`, `SANDBOX_ENGINE_SOCKET` (Unix path), `SANDBOX_ENGINE_TOKEN`.
 
+The daemon also supports `--audit-log FILE` to append one JSON audit line per request.
+
 ## Errors
 
-Failures reject with `SandboxError { code, message, requestId? }`. Common codes: `INVALID_REQUEST`, `BAD_REQUEST`, `NOT_FOUND`, `UNSUPPORTED`, `SANDBOX_SETUP`, `UNAUTHORIZED`, `TIMEOUT`, `CONNECTION_ERROR`, `IO_ERROR`, `INTERNAL`.
+Failures reject with `SandboxError { code, message, requestId? }`. Common codes: `INVALID_REQUEST`, `BAD_REQUEST`, `NOT_FOUND`, `UNSUPPORTED`, `SANDBOX_SETUP`, `UNAUTHORIZED`, `TIMEOUT`, `CONNECTION_ERROR`, `IO_ERROR`, `INTERNAL`, `CONFLICT`.
 
 ## CLI (`sb`)
 
