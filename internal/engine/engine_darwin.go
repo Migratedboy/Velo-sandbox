@@ -25,8 +25,9 @@ type darwinEngine struct {
 	stateDir    string
 	sessionsDir string
 
-	mu       sync.Mutex
-	sessions map[string]*darwinSession
+	mu         sync.Mutex
+	sessions   map[string]*darwinSession
+	idleCancel context.CancelFunc
 }
 
 type darwinSession struct {
@@ -84,7 +85,9 @@ func newPlatformEngine(opts Options) (Engine, error) {
 		sessions:    make(map[string]*darwinSession),
 	}
 	if opts.IdleTTL > 0 {
-		go e.idleReaper(opts.IdleTTL)
+		ctx, cancel := context.WithCancel(context.Background())
+		e.idleCancel = cancel
+		go e.idleReaper(ctx, opts.IdleTTL)
 	}
 	return e, nil
 }
@@ -205,10 +208,15 @@ func (e *darwinEngine) createSession(workspace string) (*darwinSession, error) {
 	return s, nil
 }
 
-func (e *darwinEngine) idleReaper(ttl time.Duration) {
+func (e *darwinEngine) idleReaper(ctx context.Context, ttl time.Duration) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	for range ticker.C {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 		now := time.Now()
 		e.mu.Lock()
 		var stale []*darwinSession
@@ -575,6 +583,9 @@ func (e *darwinEngine) Kill(ctx context.Context, sandboxID string) error {
 }
 
 func (e *darwinEngine) Close() error {
+	if e.idleCancel != nil {
+		e.idleCancel()
+	}
 	e.mu.Lock()
 	sessions := make([]*darwinSession, 0, len(e.sessions))
 	for _, s := range e.sessions {

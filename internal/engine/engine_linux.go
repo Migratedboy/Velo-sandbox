@@ -37,6 +37,7 @@ type linuxEngine struct {
 	nprocLimit  int
 	sensitive   []string
 	cgSeq       atomic.Uint64
+	idleCancel  context.CancelFunc
 
 	mu       sync.Mutex
 	sessions map[string]*linuxSession
@@ -105,7 +106,9 @@ func newPlatformEngine(opts Options) (Engine, error) {
 		sessions:    make(map[string]*linuxSession),
 	}
 	if opts.IdleTTL > 0 {
-		go e.idleReaper(opts.IdleTTL)
+		ctx, cancel := context.WithCancel(context.Background())
+		e.idleCancel = cancel
+		go e.idleReaper(ctx, opts.IdleTTL)
 	}
 	return e, nil
 }
@@ -221,10 +224,15 @@ func (e *linuxEngine) createSession(workspace string) (*linuxSession, error) {
 	return s, nil
 }
 
-func (e *linuxEngine) idleReaper(ttl time.Duration) {
+func (e *linuxEngine) idleReaper(ctx context.Context, ttl time.Duration) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	for range ticker.C {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 		now := time.Now()
 		e.mu.Lock()
 		var stale []*linuxSession
@@ -501,6 +509,9 @@ func (e *linuxEngine) Kill(ctx context.Context, sandboxID string) error {
 }
 
 func (e *linuxEngine) Close() error {
+	if e.idleCancel != nil {
+		e.idleCancel()
+	}
 	e.mu.Lock()
 	sessions := make([]*linuxSession, 0, len(e.sessions))
 	for _, s := range e.sessions {

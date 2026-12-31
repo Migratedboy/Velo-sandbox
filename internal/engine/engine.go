@@ -68,7 +68,7 @@ func (o Options) withDefaults() Options {
 	if o.WarmDelay <= 0 {
 		o.WarmDelay = DefaultWarmDelay
 	}
-	if o.IdleTTL <= 0 {
+	if o.IdleTTL < 0 {
 		o.IdleTTL = 30 * time.Minute
 	}
 	return o

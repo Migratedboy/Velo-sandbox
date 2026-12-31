@@ -292,6 +292,7 @@ func runServe(args []string) int {
 	allowDegraded := fs.Bool("allow-degraded-fs", false, "allow path-mask fallback without Landlock")
 	secretsFile := fs.String("secrets-file", "", "JSON file of secret name/value pairs (Windows or WSL path)")
 	auditLog := fs.String("audit-log", "", "append JSON audit lines to this file (Windows or WSL path)")
+	idleTTL := fs.Int("idle-ttl", 1800, "idle session TTL in seconds (0 disables reaper)")
 	distro := fs.String("wsl-distro", os.Getenv("SANDBOX_ENGINE_WSL_DISTRO"), "WSL distro (default: WSL default)")
 	wslBinary := fs.String("wsl-binary", os.Getenv("SANDBOX_ENGINE_WSL_BINARY"), "Linux sandboxd path inside WSL or Windows path to it")
 	wslNode := fs.String("wsl-node", os.Getenv("SANDBOX_ENGINE_WSL_NODE"), "Linux Node.js binary inside WSL or Windows path to it (default: auto-find, else install)")
@@ -363,6 +364,7 @@ func runServe(args []string) int {
 		}
 		wslArgs = append(wslArgs, "--audit-log", mappedAudit)
 	}
+	wslArgs = append(wslArgs, "--idle-ttl", strconv.Itoa(*idleTTL))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

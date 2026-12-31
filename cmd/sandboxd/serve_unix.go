@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"sandboxengine/internal/daemon"
 	"sandboxengine/internal/engine"
@@ -78,6 +79,7 @@ func runServe(args []string) int {
 	allowDegraded := fs.Bool("allow-degraded-fs", false, "allow path-mask fallback without Landlock")
 	secretsFile := fs.String("secrets-file", "", "JSON file of secret name/value pairs")
 	auditLog := fs.String("audit-log", "", "append JSON audit lines to this file")
+	idleTTL := fs.Int("idle-ttl", 1800, "idle session TTL in seconds (0 disables reaper)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -98,6 +100,7 @@ func runServe(args []string) int {
 		DisableWarmPool: *warmPoolSize == 0,
 		MaxProcesses:    *maxProcesses,
 		SecretsFile:     *secretsFile,
+		IdleTTL:         time.Duration(*idleTTL) * time.Second,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sandboxd:", err)
