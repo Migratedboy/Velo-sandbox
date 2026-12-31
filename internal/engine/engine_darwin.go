@@ -249,6 +249,7 @@ func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key st
 	}
 	workDir := filepath.Join(s.work, filepath.FromSlash(k.CWD))
 	profile := darwinProfile(s.work, s.scratch, rt.Prefix)
+	fmt.Fprintf(os.Stderr, "DEBUG darwin spawn: runtime=%s real=%s prefix=%s work=%s\nPROFILE:\n%s\n", rt.Name, rt.Real, rt.Prefix, s.work, profile)
 
 	args := append([]string{"-p", profile, rt.Real}, rt.Args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
