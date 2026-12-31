@@ -103,11 +103,12 @@ jobs:
           fs_usage -w -f filesys 2>/dev/null > /tmp/fsusage.txt &
           FSPID=$!
           sleep 1
-          /usr/bin/sandbox-exec -f /tmp/restricted.sb /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 -c 'print("restricted-py-ok")' ; echo "rc=$?"
+          /usr/bin/sandbox-exec -f /tmp/restricted.sb /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 -c 'print("restricted-py-ok")' ; echo "rc=$?" || true
           sleep 1
-          kill $FSPID 2>/dev/null
-          echo '=== fs_usage EPERM/denied ==='
-          grep -i 'EPERM\|Operation not permitted\|python3.11' /tmp/fsusage.txt | grep -iv 'open.*O_RDONLY.*0$' | head -40
+          kill $FSPID 2>/dev/null || true
+          echo '=== unified log sandbox ==='
+          log show --last 2m --predicate 'subsystem == "com.apple.sandbox" OR eventMessage CONTAINS "Sandbox"' 2>/dev/null | grep -i 'deny\|python' | head -40
+          echo '=== done ==='
       - name: Prepare workspace and secret
         run: |
           rm -rf /tmp/sb-ws
