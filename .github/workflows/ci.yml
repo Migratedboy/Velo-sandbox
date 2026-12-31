@@ -107,7 +107,9 @@ jobs:
           sleep 1
           kill $FSPID 2>/dev/null || true
           echo '=== unified log sandbox ==='
-          log show --last 2m --predicate 'subsystem == "com.apple.sandbox" OR eventMessage CONTAINS "Sandbox"' 2>/dev/null | grep -i 'deny\|python' | head -40
+          log show --last 2m --predicate 'eventMessage CONTAINS "deny" OR eventMessage CONTAINS "Sandbox"' 2>/dev/null | grep -i 'python\|deny' | head -40
+          echo '=== crash reports ==='
+          ls -la ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head
           echo '=== done ==='
       - name: Prepare workspace and secret
         run: |
