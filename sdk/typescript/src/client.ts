@@ -92,7 +92,7 @@ function encodeFrame(body: unknown): Buffer {
   return Buffer.concat([header, json]);
 }
 
-function connect(endpoint: ParsedEndpoint): net.Socket {
+export function connect(endpoint: ParsedEndpoint): net.Socket {
   return endpoint.kind === "unix"
     ? net.createConnection({ path: endpoint.path })
     : net.createConnection({ host: endpoint.host, port: endpoint.port });

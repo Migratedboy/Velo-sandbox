@@ -18,6 +18,7 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 - **Windows path** – `sandboxd.exe serve` launches and supervises the Linux daemon inside WSL2. It finds a sibling `sandboxd-linux-<arch>` binary (or `--wsl-binary`), finds or installs a real Linux Node.js for the Node runtime, passes the token through `WSLENV`, maps a Windows `--state-dir` to `/mnt/<drive>`, and exposes the daemon on `tcp://127.0.0.1:7522` through WSL2 localhost forwarding. Windows SDKs and the CLI map `D:\proj\app` to `/mnt/d/proj/app` and `\\wsl.localhost\Ubuntu\...` to `/...`.
 - **TypeScript SDK + `sb` CLI** – lazy sandbox creation, `run`, `diff`, `commit`, `kill`, typed results, mapped `SandboxError`, Windows/WSL path mapping, and mock-daemon tests. The npm package installs `sb` (`sb run`, `sb ping`).
 - **Python SDK** – synchronous standard-library client with the same operations, snake_case dataclasses, context-manager cleanup, Windows/WSL path mapping, and mock-daemon tests (`sdk/python`).
+- **Newer features** – persistent volumes (`volumes`), secrets injection (`secrets` + `--secrets-file`, values redacted to `***`), streaming output (`runStream`), selective network (`networkAllow`), and additional runtimes (`ruby`, `php`).
 
 ---
 
@@ -113,7 +114,7 @@ On macOS the lower/upper pair is replaced by one APFS clone directory (`sessions
 │   ├── daemon/                     # listener, dispatch, token auth + tests
 │   └── engine/
 │       ├── engine.go               # Engine interface, defaults, validation
-│       ├── runtime.go              # node/python/bash resolution + clean env
+│       ├── runtime.go              # node/python/bash/ruby/php resolution + clean env
 │       ├── pool.go                 # pre-warmed idle worker pool
 │       ├── diff.go                 # snapshot diff, modes/symlinks/dirs, bounded content, atomic commit
 │       ├── diff_linux.go           # overlay upper reader: whiteouts, opaque directories
@@ -229,7 +230,9 @@ await sb.kill();
 ./build/sandboxd-darwin-arm64 serve --listen unix:///tmp/sandbox-engine.sock
 ```
 
-The daemon requires `/usr/bin/sandbox-exec`. It clones the workspace with `cp -cR` (APFS copy-on-write) and falls back to `cp -R`. This backend compiles for `darwin/arm64` and `darwin/amd64` and is now exercised on real macOS hardware (GitHub Actions `macos-latest`, arm64) by `.github/workflows/ci.yml`: Go tests, `go vet`, the TypeScript and Python SDK tests, and `scripts/live-macos-smoke.mjs` all pass there. The smoke covers Bash, Python, and Node runs, piped stdio, network blocking, host-secret blocking, timeout, commit, and rollback.
+The daemon requires `/usr/bin/sandbox-exec`. It clones the workspace with `cp -cR` (APFS copy-on-write) and falls back to `cp -R`. This backend compiles for `darwin/arm64` and `darwin/amd64` and is now exercised on real macOS hardware (GitHub Actions `macos-latest`, arm64) by `.github/workflows/ci.yml`: Go tests, `go vet`, the TypeScript and Python SDK tests, and `scripts/live-macos-smoke.mjs` all pass there. The smoke covers Bash, Python, and Node runs, piped stdio, network blocking, host-secret blocking, timeout, commit, rollback, plus volumes, secrets, streaming, and networkAllow.
+
+**macOS volume caveat:** volumes do not bind-mount on macOS. Instead, the host path is allowlisted in the Seatbelt profile for reads (and writes when `readOnly` is false) at its original location; `sandboxPath` is ignored. Read `hostPath` directly inside the sandbox.
 
 ---
 
@@ -252,10 +255,13 @@ await sb.commit();                                        // or: await sb.kill()
 | Option | Meaning |
 |--------|---------|
 | `workspace` | Host workspace. Required. Read-only base. |
-| `runtime` | `"node"` (default), `"python"`, `"bash"`, or an alias such as `node22`, `python3`. |
+| `runtime` | `"node"` (default), `"python"`, `"bash"`, `"ruby"`, `"php"`, or an alias such as `node22`, `python3`, `ruby3`, `php8`. |
 | `cwd` | Relative working directory inside the workspace. Default `"."`. |
 | `timeoutMs`, `maxMemoryMiB`, `maxCpuCores` | Per-run limits; omitted values use daemon defaults. |
 | `env` | Extra environment variables merged on top of the sandbox's clean base env. Keys must be valid POSIX variable names. Host env is never inherited. |
+| `volumes` | Mount host directories into the sandbox (per run). Each entry: `{ hostPath, sandboxPath, readOnly? }`. `sandboxPath` must be relative. On Linux the host path is bind-mounted at `sandboxPath` inside the workspace. On macOS the host path is allowlisted for reads (and writes when `readOnly` is false) at its original location; `sandboxPath` is ignored there. |
+| `secrets` | Secret names to inject from the daemon's secrets provider (per run). Each name becomes `SANDBOX_SECRET_<NAME>` in the sandbox env. Values are redacted to `***` in stdout/stderr. |
+| `networkAllow` | Allowed outbound targets as `host:port` (per run). Empty means deny all. Enforced by Seatbelt on macOS; Linux has no outbound path regardless. |
 | `endpoint` | `unix:///path` or `tcp://127.0.0.1:port`. |
 | `socketPath` | Alias that becomes `unix://` + path. |
 | `token` | Shared token for TCP endpoints. Falls back to `SANDBOX_ENGINE_TOKEN`. |
@@ -267,6 +273,7 @@ await sb.commit();                                        // or: await sb.kill()
 | Method | Description |
 |--------|-------------|
 | `run(code, options?)` / `run(options)` | Run code. First call creates the sandbox and sends `workspace`; later calls send `sandboxId`. Returns `RunResult`. |
+| `runStream(code, options?)` / `runStream(options, { onStdout?, onStderr? })` | Run code with streaming output. Calls `onStdout`/`onStderr` as chunks arrive. The returned `RunResult` also contains the full accumulated stdout/stderr. |
 | `diff()` | `GET_DIFF` for the active sandbox. Returns `{ sandboxId, files }`. |
 | `commit()` | `COMMIT`. Applies changed files, symlinks, modes, and directories to the host and destroys the sandbox. Clears `sb.id`. |
 | `kill()` | `KILL`. Discards all sandbox writes. Idempotent. |
@@ -324,7 +331,10 @@ Transport: one request per connection. Frame = 4-byte big-endian length + UTF-8 
   "timeoutMs": 5000,
   "maxMemoryMiB": 512,
   "maxCpuCores": 1.0,
-  "env": { "FOO": "bar" }
+  "env": { "FOO": "bar" },
+  "volumes": [{ "hostPath": "/host/dir", "sandboxPath": "vol", "readOnly": false }],
+  "secrets": ["API_KEY"],
+  "networkAllow": ["example.com:443"]
 }
 
 // RUN result
@@ -360,6 +370,7 @@ sandboxd serve
   --warm-pool-size N         default 1; 0 disables
   --max-processes N          default 64, range 1–4096
   --allow-degraded-fs        permit path-mask fallback without Landlock
+  --secrets-file FILE        JSON file mapping secret names to values (Unix and Windows/WSL paths)
 
 Windows serve flags (sandboxd.exe):
   --wsl-distro NAME          WSL distro (default: WSL default; env SANDBOX_ENGINE_WSL_DISTRO)

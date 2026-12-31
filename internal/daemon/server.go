@@ -53,6 +53,11 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		}
 		return
 	}
+	if req.Op == protocol.OpRunStream {
+		_ = conn.SetWriteDeadline(time.Now().Add(120 * time.Second))
+		s.handleStream(ctx, conn, &req)
+		return
+	}
 	resp := s.dispatch(ctx, &req)
 	_ = conn.SetWriteDeadline(time.Now().Add(60 * time.Second))
 	_ = protocol.WriteMessage(conn, resp)
@@ -72,7 +77,7 @@ func (s *Server) dispatch(ctx context.Context, req *protocol.Request) protocol.R
 
 	switch req.Op {
 	case protocol.OpPing:
-		return payloadResponse(resp, protocol.PingResult{Version: s.Version, Platform: runtime.GOOS, Protocol: protocol.Protocol})
+		return payloadResponse(resp, protocol.PingResult{Version: s.Version, Platform: runtime.GOOS, Protocol: protocol.Protocol, Capabilities: []string{"run", "diff", "commit", "kill", "volumes", "secrets", "network-allow", "streaming", "runtimes"}})
 	case protocol.OpRun:
 		var p protocol.RunPayload
 		if err := decodePayload(req.Payload, &p); err != nil {
@@ -107,6 +112,49 @@ func (s *Server) dispatch(ctx context.Context, req *protocol.Request) protocol.R
 	default:
 		return errorResponse(req.ReqID, protocol.CodeInvalid, fmt.Sprintf("unknown op %q", req.Op))
 	}
+}
+
+func (s *Server) handleStream(ctx context.Context, conn net.Conn, req *protocol.Request) {
+	var p protocol.RunPayload
+	if err := decodePayload(req.Payload, &p); err != nil {
+		_ = protocol.WriteMessage(conn, errorResponse(req.ReqID, protocol.CodeBadRequest, "decode RUN_STREAM payload: "+err.Error()))
+		return
+	}
+	if s.Token != "" && subtle.ConstantTimeCompare([]byte(req.Token), []byte(s.Token)) != 1 {
+		_ = protocol.WriteMessage(conn, errorResponse(req.ReqID, protocol.CodeUnauth, "invalid or missing token"))
+		return
+	}
+	if s.Engine == nil {
+		_ = protocol.WriteMessage(conn, errorResponse(req.ReqID, protocol.CodeInternal, "engine is not configured"))
+		return
+	}
+	onChunk := func(stream, data string) {
+		_ = protocol.WriteMessage(conn, protocol.Response{ReqID: req.ReqID, OK: true, Payload: mustMarshal(map[string]string{"type": stream, "data": data})})
+	}
+	res, err := s.Engine.RunStream(ctx, p, onChunk)
+	if err != nil {
+		e := engine.AsError(err)
+		_ = protocol.WriteMessage(conn, errorResponse(req.ReqID, e.Code, e.Message))
+		return
+	}
+	// Send done frame.
+	done := map[string]any{
+		"type":       "done",
+		"exitCode":   res.ExitCode,
+		"sandboxId":  res.SandboxID,
+		"durationMs": res.DurationMs,
+		"timedOut":   res.TimedOut,
+		"truncated":  res.Truncated,
+		"warmHit":    res.WarmHit,
+		"warnings":   res.Warnings,
+		"fileDiffs":  res.FileDiffs,
+	}
+	_ = protocol.WriteMessage(conn, protocol.Response{ReqID: req.ReqID, OK: true, Payload: mustMarshal(done)})
+}
+
+func mustMarshal(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
 }
 
 func decodePayload(raw json.RawMessage, v any) error {

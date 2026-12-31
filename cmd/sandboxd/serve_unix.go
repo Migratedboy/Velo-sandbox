@@ -76,6 +76,7 @@ func runServe(args []string) int {
 	warmPoolSize := fs.Int("warm-pool-size", engine.WarmPoolDefaultSize, "paused runtime workers per sandbox key")
 	maxProcesses := fs.Int("max-processes", engine.DefaultMaxProcesses, "process cap budget")
 	allowDegraded := fs.Bool("allow-degraded-fs", false, "allow path-mask fallback without Landlock")
+	secretsFile := fs.String("secrets-file", "", "JSON file of secret name/value pairs")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -95,6 +96,7 @@ func runServe(args []string) int {
 		WarmPoolSize:    *warmPoolSize,
 		DisableWarmPool: *warmPoolSize == 0,
 		MaxProcesses:    *maxProcesses,
+		SecretsFile:     *secretsFile,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sandboxd:", err)

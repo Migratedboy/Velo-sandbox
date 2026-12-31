@@ -232,6 +232,9 @@ class Sandbox:
         max_memory_mib: Optional[int] = None,
         max_cpu_cores: Optional[float] = None,
         env: Optional[dict[str, str]] = None,
+        volumes: Optional[list[dict[str, Any]]] = None,
+        secrets: Optional[list[str]] = None,
+        network_allow: Optional[list[str]] = None,
     ) -> RunResult:
         """Run code. The first call creates the sandbox; later calls continue in it."""
         if not isinstance(code, str) or len(code) == 0:
@@ -263,10 +266,157 @@ class Sandbox:
             merged_env.update(env)
         if merged_env:
             payload["env"] = merged_env
+        if volumes:
+            payload["volumes"] = volumes
+        if secrets:
+            payload["secrets"] = secrets
+        if network_allow:
+            payload["networkAllow"] = network_allow
 
         raw = self._call("RUN", payload, max(10_000, (effective_timeout or 5000) + 5000))
         self._sandbox_id = raw["sandboxId"]
         return RunResult.from_wire(raw)
+
+    def run_stream(
+        self,
+        code: str,
+        *,
+        on_stdout=None,
+        on_stderr=None,
+        runtime: Optional[str] = None,
+        cwd: Optional[str] = None,
+        timeout_ms: Optional[int] = None,
+        max_memory_mib: Optional[int] = None,
+        max_cpu_cores: Optional[float] = None,
+        env: Optional[dict[str, str]] = None,
+        volumes: Optional[list[dict[str, Any]]] = None,
+        secrets: Optional[list[str]] = None,
+        network_allow: Optional[list[str]] = None,
+    ) -> RunResult:
+        """Run code with streaming output."""
+        if not isinstance(code, str) or len(code) == 0:
+            raise SandboxError("INVALID_REQUEST", "code is required")
+        payload: dict[str, Any] = {
+            "code": code,
+            "runtime": runtime if runtime is not None else self._runtime,
+            "cwd": cwd if cwd is not None else self._cwd,
+            "stream": True,
+        }
+        if self._sandbox_id:
+            payload["sandboxId"] = self._sandbox_id
+        else:
+            payload["workspace"] = self._workspace
+        effective_timeout = timeout_ms if timeout_ms is not None else self._timeout_ms
+        if effective_timeout is not None:
+            payload["timeoutMs"] = effective_timeout
+        max_memory = max_memory_mib if max_memory_mib is not None else self._max_memory_mib
+        if max_memory is not None:
+            payload["maxMemoryMiB"] = max_memory
+        max_cpu = max_cpu_cores if max_cpu_cores is not None else self._max_cpu_cores
+        if max_cpu is not None:
+            payload["maxCpuCores"] = max_cpu
+        merged_env: dict[str, str] = {}
+        if self._env:
+            merged_env.update(self._env)
+        if env:
+            merged_env.update(env)
+        if merged_env:
+            payload["env"] = merged_env
+        if volumes:
+            payload["volumes"] = volumes
+        if secrets:
+            payload["secrets"] = secrets
+        if network_allow:
+            payload["networkAllow"] = network_allow
+
+        # Streaming read loop using call_daemon internals.
+        import struct as _struct
+        endpoint = parse_endpoint(self._endpoint)
+        req_id = str(uuid.uuid4())
+        request: dict[str, Any] = {"reqId": req_id, "op": "RUN_STREAM", "payload": payload}
+        if self._token:
+            request["token"] = self._token
+        body = json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        frame = _struct.pack(">I", len(body)) + body
+        timeout_s = max(0.001, (effective_timeout or 5000) / 1000.0 + 5)
+        sock: Optional[socket.socket] = None
+        result: dict[str, Any] = {}
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
+        try:
+            if endpoint.kind == "unix":
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock.settimeout(timeout_s)
+                sock.connect(endpoint.path)
+            else:
+                sock = socket.create_connection((endpoint.host, endpoint.port), timeout=timeout_s)
+                sock.settimeout(timeout_s)
+            sock.sendall(frame)
+            # Read frames.
+            buf = bytearray()
+            while True:
+                # read header
+                while len(buf) < 4:
+                    chunk = sock.recv(4 - len(buf))
+                    if not chunk:
+                        raise EOFError
+                    buf.extend(chunk)
+                length = _struct.unpack(">I", bytes(buf[:4]))[0]
+                if length == 0 or length > MAX_FRAME_BYTES:
+                    raise SandboxError("IO_ERROR", f"invalid frame length {length}", req_id)
+                while len(buf) < 4 + length:
+                    chunk = sock.recv(4 + length - len(buf))
+                    if not chunk:
+                        raise EOFError
+                    buf.extend(chunk)
+                raw = bytes(buf[4:4 + length])
+                del buf[:4 + length]
+                response = json.loads(raw.decode("utf-8"))
+                if not response.get("ok"):
+                    err = response.get("error") if isinstance(response.get("error"), dict) else {}
+                    raise SandboxError(str(err.get("code") or "INTERNAL"), str(err.get("message") or "unknown"), req_id)
+                p = response.get("payload")
+                if isinstance(p, dict):
+                    if p.get("type") == "stdout":
+                        data = p.get("data", "")
+                        stdout_parts.append(data)
+                        if on_stdout:
+                            on_stdout(data)
+                    elif p.get("type") == "stderr":
+                        data = p.get("data", "")
+                        stderr_parts.append(data)
+                        if on_stderr:
+                            on_stderr(data)
+                    elif p.get("type") == "done":
+                        result = p
+                        break
+        except SandboxError:
+            raise
+        except (socket.timeout, TimeoutError):
+            raise SandboxError("TIMEOUT", f"stream timed out", req_id) from None
+        except EOFError:
+            raise SandboxError("IO_ERROR", "closed early", req_id) from None
+        except OSError as exc:
+            raise SandboxError("CONNECTION_ERROR", f"cannot reach sandboxd: {exc}", req_id) from None
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        self._sandbox_id = result.get("sandboxId")
+        return RunResult.from_wire({
+            "sandboxId": result.get("sandboxId"),
+            "stdout": "".join(stdout_parts),
+            "stderr": "".join(stderr_parts),
+            "exitCode": result.get("exitCode", 0),
+            "durationMs": result.get("durationMs", 0),
+            "timedOut": result.get("timedOut", False),
+            "truncated": result.get("truncated", False),
+            "warmHit": result.get("warmHit", False),
+            "warnings": result.get("warnings", []),
+            "fileDiffs": result.get("fileDiffs", []),
+        })
 
     def diff(self) -> DiffResult:
         """Inspect changed files without modifying the host workspace."""

@@ -290,6 +290,7 @@ func runServe(args []string) int {
 	warmPoolSize := fs.Int("warm-pool-size", engine.WarmPoolDefaultSize, "paused runtime workers per sandbox key")
 	maxProcesses := fs.Int("max-processes", engine.DefaultMaxProcesses, "process cap budget")
 	allowDegraded := fs.Bool("allow-degraded-fs", false, "allow path-mask fallback without Landlock")
+	secretsFile := fs.String("secrets-file", "", "JSON file of secret name/value pairs (Windows or WSL path)")
 	distro := fs.String("wsl-distro", os.Getenv("SANDBOX_ENGINE_WSL_DISTRO"), "WSL distro (default: WSL default)")
 	wslBinary := fs.String("wsl-binary", os.Getenv("SANDBOX_ENGINE_WSL_BINARY"), "Linux sandboxd path inside WSL or Windows path to it")
 	wslNode := fs.String("wsl-node", os.Getenv("SANDBOX_ENGINE_WSL_NODE"), "Linux Node.js binary inside WSL or Windows path to it (default: auto-find, else install)")
@@ -344,6 +345,14 @@ func runServe(args []string) int {
 	wslArgs = append(wslArgs, "--warm-pool-size", strconv.Itoa(*warmPoolSize), "--max-processes", strconv.Itoa(*maxProcesses))
 	if *allowDegraded {
 		wslArgs = append(wslArgs, "--allow-degraded-fs")
+	}
+	if *secretsFile != "" {
+		mappedSecrets, err := windowsPathToWsl(*secretsFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "sandboxd:", err)
+			return 1
+		}
+		wslArgs = append(wslArgs, "--secrets-file", mappedSecrets)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

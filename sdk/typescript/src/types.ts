@@ -28,6 +28,12 @@ export interface RunOptions {
   maxCpuCores?: number;
   /** Extra environment variables merged on top of the sandbox's clean base env. */
   env?: Record<string, string>;
+  /** Mount host directories into the sandbox. */
+  volumes?: Array<{ hostPath: string; sandboxPath: string; readOnly?: boolean }>;
+  /** Secret names to inject from the daemon's secrets provider. */
+  secrets?: string[];
+  /** Allowed outbound network targets as host:port. Empty means deny all. */
+  networkAllow?: string[];
 }
 
 export interface SandboxOptions {

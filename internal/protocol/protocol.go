@@ -9,10 +9,11 @@ import (
 )
 
 const (
-	Version         = "0.1.0"
+	Version         = "0.2.0"
 	Protocol        = "sandbox-engine/1"
 	MaxFrameBytes   = 16 << 20
 	OpRun           = "RUN"
+	OpRunStream     = "RUN_STREAM"
 	OpDiff          = "GET_DIFF"
 	OpCommit        = "COMMIT"
 	OpKill          = "KILL"
@@ -62,6 +63,21 @@ type RunPayload struct {
 	// Env adds extra environment variables on top of the sandbox's clean base env.
 	// Keys must be valid POSIX env var names; values are passed through verbatim.
 	Env map[string]string `json:"env,omitempty"`
+	// Volumes mounts host directories into the sandbox.
+	Volumes []Volume `json:"volumes,omitempty"`
+	// Secrets lists secret names to inject from the daemon's secrets provider.
+	Secrets []string `json:"secrets,omitempty"`
+	// NetworkAllow lists host:port patterns the sandbox may reach. Empty means deny all.
+	NetworkAllow []string `json:"networkAllow,omitempty"`
+	// Stream requests streaming output instead of buffered.
+	Stream bool `json:"stream,omitempty"`
+}
+
+// Volume mounts a host directory into the sandbox.
+type Volume struct {
+	HostPath    string `json:"hostPath"`
+	SandboxPath string `json:"sandboxPath"`
+	ReadOnly    bool   `json:"readOnly,omitempty"`
 }
 
 // SandboxPayload addresses an existing sandbox for GET_DIFF, COMMIT, and KILL.
@@ -112,9 +128,10 @@ type KillResult struct {
 
 // PingResult is returned by PING.
 type PingResult struct {
-	Version  string `json:"version"`
-	Platform string `json:"platform"`
-	Protocol string `json:"protocol"`
+	Version      string   `json:"version"`
+	Platform     string   `json:"platform"`
+	Protocol     string   `json:"protocol"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // WriteMessage writes a length-prefixed JSON frame.

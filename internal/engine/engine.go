@@ -45,6 +45,8 @@ type Options struct {
 	DisableWarmPool bool
 	MaxProcesses    int
 	WarmDelay       time.Duration
+	SecretsProvider SecretsProvider
+	SecretsFile     string
 }
 
 func (o Options) withDefaults() Options {
@@ -77,6 +79,7 @@ func New(opts Options) (Engine, error) {
 // Engine is the platform-independent sandbox driver.
 type Engine interface {
 	Run(ctx context.Context, payload protocol.RunPayload) (protocol.RunResult, error)
+	RunStream(ctx context.Context, payload protocol.RunPayload, onChunk func(stream, data string)) (protocol.RunResult, error)
 	Diff(ctx context.Context, sandboxID string) (protocol.DiffResult, error)
 	Commit(ctx context.Context, sandboxID string) (protocol.DiffResult, error)
 	Kill(ctx context.Context, sandboxID string) error
@@ -143,6 +146,43 @@ func applyRunDefaults(p *protocol.RunPayload) error {
 	p.CWD = cwd
 	if err := validateEnv(p.Env); err != nil {
 		return err
+	}
+	if err := validateVolumes(p.Volumes); err != nil {
+		return err
+	}
+	if err := validateSecrets(p.Secrets); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateVolumes(vols []protocol.Volume) error {
+	for _, v := range vols {
+		if strings.TrimSpace(v.HostPath) == "" {
+			return NewError(protocol.CodeInvalid, "volume hostPath is required")
+		}
+		if strings.TrimSpace(v.SandboxPath) == "" {
+			return NewError(protocol.CodeInvalid, "volume sandboxPath is required")
+		}
+		if filepath.IsAbs(v.SandboxPath) {
+			return NewError(protocol.CodeInvalid, "volume sandboxPath must be relative")
+		}
+		clean := filepath.Clean(v.SandboxPath)
+		if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			return NewError(protocol.CodeInvalid, "volume sandboxPath must not escape the workspace")
+		}
+	}
+	return nil
+}
+
+func validateSecrets(names []string) error {
+	if len(names) > 32 {
+		return NewError(protocol.CodeInvalid, "secrets may contain at most 32 names")
+	}
+	for _, n := range names {
+		if !validEnvName(n) {
+			return NewError(protocol.CodeInvalid, "invalid secret name %q", n)
+		}
 	}
 	return nil
 }

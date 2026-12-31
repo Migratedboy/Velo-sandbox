@@ -66,6 +66,8 @@ type linuxWarmKey struct {
 	MemoryMiB int               `json:"m"`
 	CPUCores  float64           `json:"cpu"`
 	Env       map[string]string `json:"env,omitempty"`
+	Secrets   []string          `json:"sec,omitempty"`
+	Volumes   []protocol.Volume `json:"vol,omitempty"`
 }
 
 func (k linuxWarmKey) String() string {
@@ -134,8 +136,48 @@ func (e *linuxEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol.
 		}
 	}
 
-	key := linuxWarmKey{Runtime: rt.Name, CWD: p.CWD, TimeoutMs: p.TimeoutMs, MemoryMiB: p.MaxMemoryMiB, CPUCores: p.MaxCPUCores, Env: p.Env}
-	res, err := s.run(ctx, p, rt, key.String())
+	key := linuxWarmKey{Runtime: rt.Name, CWD: p.CWD, TimeoutMs: p.TimeoutMs, MemoryMiB: p.MaxMemoryMiB, CPUCores: p.MaxCPUCores, Env: p.Env, Secrets: p.Secrets, Volumes: p.Volumes}
+	res, err := s.run(ctx, p, rt, key.String(), nil)
+	if err != nil && isNew {
+		e.destroySession(s.id)
+	}
+	return res, err
+}
+
+func (e *linuxEngine) RunStream(ctx context.Context, p protocol.RunPayload, onChunk func(stream, data string)) (protocol.RunResult, error) {
+	if err := applyRunDefaults(&p); err != nil {
+		return protocol.RunResult{}, err
+	}
+	rt, err := resolveRuntime(p.Runtime)
+	if err != nil {
+		return protocol.RunResult{}, err
+	}
+	p.Runtime = rt.Name
+
+	var s *linuxSession
+	isNew := false
+	if strings.TrimSpace(p.SandboxID) == "" {
+		ws, err := validateWorkspace(p.Workspace, e.stateDir)
+		if err != nil {
+			return protocol.RunResult{}, err
+		}
+		if err := validateCWD(ws, p.CWD); err != nil {
+			return protocol.RunResult{}, err
+		}
+		s, err = e.createSession(ws)
+		if err != nil {
+			return protocol.RunResult{}, err
+		}
+		isNew = true
+	} else {
+		s = e.getSession(p.SandboxID)
+		if s == nil {
+			return protocol.RunResult{}, NewError(protocol.CodeNotFound, "sandbox %q not found", p.SandboxID)
+		}
+	}
+
+	key := linuxWarmKey{Runtime: rt.Name, CWD: p.CWD, TimeoutMs: p.TimeoutMs, MemoryMiB: p.MaxMemoryMiB, CPUCores: p.MaxCPUCores, Env: p.Env, Secrets: p.Secrets, Volumes: p.Volumes}
+	res, err := s.run(ctx, p, rt, key.String(), onChunk)
 	if err != nil && isNew {
 		e.destroySession(s.id)
 	}
@@ -205,7 +247,7 @@ func (s *linuxSession) shutdownLocked() {
 	_ = forceRemoveAll(s.dir)
 }
 
-func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtime, key string) (protocol.RunResult, error) {
+func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtime, key string, onChunk func(stream, data string)) (protocol.RunResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -226,7 +268,9 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 		}
 	}
 	warnings := append([]string(nil), w.warnings...)
-	outcome := runWarmWorker(ctx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond)
+	outcome := runWarmWorker(ctx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond, onChunk)
+	// Redact secret values from output.
+	redactSecretsInOutcome(&outcome, p.Secrets, s.engine.opts.SecretsProvider, s.engine.opts.SecretsFile)
 	elapsed := time.Since(started)
 	if outcome.err != nil {
 		return protocol.RunResult{}, outcome.err
@@ -276,9 +320,10 @@ func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key strin
 		Exe:             rt.Real,
 		ExeName:         filepath.Base(rt.Real),
 		Args:            rt.Args,
-		Env:             mergeRuntimeEnv(runtimeEnv(rt, s.merged, s.scratch), k.Env),
+		Env:             mergeRuntimeEnv(mergeRuntimeEnv(runtimeEnv(rt, s.merged, s.scratch), resolveSecretEnv(k.Secrets, e.opts.SecretsProvider, e.opts.SecretsFile)), k.Env),
 		RuntimeRoot:     rt.Prefix,
 		SensitivePaths:  e.sensitive,
+		Volumes:         k.Volumes,
 		MemoryMiB:       k.MemoryMiB,
 		CPUCores:        k.CPUCores,
 		TimeoutMs:       k.TimeoutMs,

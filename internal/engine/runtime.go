@@ -35,8 +35,12 @@ func resolveRuntime(name string) (Runtime, error) {
 		alias, exe, args = "python", "python3", []string{"-"}
 	case "bash", "bash5", "bash52", "bash5.2":
 		alias, exe, args = "bash", "bash", []string{"--noprofile", "--norc", "-s"}
+	case "ruby", "ruby3":
+		alias, exe, args = "ruby", "ruby", []string{"-"}
+	case "php", "php8":
+		alias, exe, args = "php", "php", []string{}
 	default:
-		return Runtime{}, NewError(protocol.CodeInvalid, "unsupported runtime %q (use node, python, or bash)", name)
+		return Runtime{}, NewError(protocol.CodeInvalid, "unsupported runtime %q (use node, python, bash, ruby, or php)", name)
 	}
 	found, err := exec.LookPath(exe)
 	if err != nil {

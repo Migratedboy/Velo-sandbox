@@ -181,4 +181,52 @@ console.log('spawn_pipe_error=' + (sp.error ? sp.error.code : 'none'));
   console.log("[ok] cwd escape rejected");
 }
 
+// 7. Secrets injection + redaction.
+{
+  const sb = new Sandbox({ ...base, runtime: "bash" });
+  const r = await sb.run("echo \"secret=$SANDBOX_SECRET_MACOS_SECRET\"", { secrets: ["MACOS_SECRET"], timeoutMs: 5000 });
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.match(r.stdout, /secret=\*\*\*/);
+  assert.ok(!r.stdout.includes("TOPSECRET"), "secret value leaked: " + r.stdout);
+  await sb.kill();
+  console.log("[ok] secrets redaction");
+}
+
+// 8. Streaming: chunks arrive during execution.
+{
+  const sb = new Sandbox({ ...base, runtime: "bash" });
+  const chunks = [];
+  const t0 = Date.now();
+  const r = await sb.runStream("for i in 1 2 3; do echo \"chunk $i\"; sleep 0.2; done", {
+    onStdout: (d) => { chunks.push({ t: Date.now() - t0, d }); },
+    timeoutMs: 5000,
+  });
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.equal(chunks.length, 3, "expected 3 chunks, got " + chunks.length);
+  assert.ok(chunks[0].t < r.durationMs, "first chunk should arrive before completion");
+  await sb.kill();
+  console.log("[ok] streaming", JSON.stringify({ chunks: chunks.length }));
+}
+
+// 9. Volumes: host path is readable inside the sandbox (macOS Seatbelt allowlist).
+{
+  const volHost = process.env.SB_VOLUME_HOST ?? "/tmp/sb-volhost-macos";
+  const sb = new Sandbox({ ...base, runtime: "bash" });
+  const r = await sb.run(`cat ${volHost}/hello.txt`, { volumes: [{ hostPath: volHost, sandboxPath: "vol" }], timeoutMs: 5000 });
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "volume-hello-macos");
+  await sb.kill();
+  console.log("[ok] volumes read");
+}
+
+// 10. networkAllow field is accepted.
+{
+  const sb = new Sandbox({ ...base, runtime: "bash" });
+  const r = await sb.run("echo net-allow-ok", { networkAllow: ["127.0.0.1:80"], timeoutMs: 5000 });
+  assert.equal(r.exitCode, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "net-allow-ok");
+  await sb.kill();
+  console.log("[ok] networkAllow accepted");
+}
+
 console.log("LIVE_MACOS_SMOKE_OK");

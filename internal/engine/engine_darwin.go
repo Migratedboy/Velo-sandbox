@@ -43,9 +43,12 @@ type darwinSession struct {
 }
 
 type darwinWarmKey struct {
-	Runtime string            `json:"r"`
-	CWD     string            `json:"c"`
-	Env     map[string]string `json:"env,omitempty"`
+	Runtime      string            `json:"r"`
+	CWD          string            `json:"c"`
+	Env          map[string]string `json:"env,omitempty"`
+	Secrets      []string          `json:"sec,omitempty"`
+	Volumes      []protocol.Volume `json:"vol,omitempty"`
+	NetworkAllow []string          `json:"net,omitempty"`
 }
 
 func (k darwinWarmKey) String() string {
@@ -108,8 +111,48 @@ func (e *darwinEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol
 		}
 	}
 
-	key := darwinWarmKey{Runtime: rt.Name, CWD: p.CWD, Env: p.Env}
-	res, err := s.run(ctx, p, key.String())
+	key := darwinWarmKey{Runtime: rt.Name, CWD: p.CWD, Env: p.Env, Secrets: p.Secrets, Volumes: p.Volumes, NetworkAllow: p.NetworkAllow}
+	res, err := s.run(ctx, p, key.String(), nil)
+	if err != nil && isNew {
+		e.destroySession(s.id)
+	}
+	return res, err
+}
+
+func (e *darwinEngine) RunStream(ctx context.Context, p protocol.RunPayload, onChunk func(stream, data string)) (protocol.RunResult, error) {
+	if err := applyRunDefaults(&p); err != nil {
+		return protocol.RunResult{}, err
+	}
+	rt, err := resolveRuntime(p.Runtime)
+	if err != nil {
+		return protocol.RunResult{}, err
+	}
+	p.Runtime = rt.Name
+
+	var s *darwinSession
+	isNew := false
+	if strings.TrimSpace(p.SandboxID) == "" {
+		ws, err := validateWorkspace(p.Workspace, e.stateDir)
+		if err != nil {
+			return protocol.RunResult{}, err
+		}
+		if err := validateCWD(ws, p.CWD); err != nil {
+			return protocol.RunResult{}, err
+		}
+		s, err = e.createSession(ws)
+		if err != nil {
+			return protocol.RunResult{}, err
+		}
+		isNew = true
+	} else {
+		s = e.getSession(p.SandboxID)
+		if s == nil {
+			return protocol.RunResult{}, NewError(protocol.CodeNotFound, "sandbox %q not found", p.SandboxID)
+		}
+	}
+
+	key := darwinWarmKey{Runtime: rt.Name, CWD: p.CWD, Env: p.Env, Secrets: p.Secrets, Volumes: p.Volumes, NetworkAllow: p.NetworkAllow}
+	res, err := s.run(ctx, p, key.String(), onChunk)
 	if err != nil && isNew {
 		e.destroySession(s.id)
 	}
@@ -184,7 +227,7 @@ func (s *darwinSession) shutdownLocked() {
 	_ = forceRemoveAll(s.dir)
 }
 
-func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key string) (protocol.RunResult, error) {
+func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key string, onChunk func(stream, data string)) (protocol.RunResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -205,7 +248,8 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 		}
 	}
 	warnings := append([]string(nil), w.warnings...)
-	outcome := runWarmWorker(ctx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond)
+	outcome := runWarmWorker(ctx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond, onChunk)
+	redactSecretsInOutcome(&outcome, p.Secrets, s.engine.opts.SecretsProvider, s.engine.opts.SecretsFile)
 	elapsed := time.Since(started)
 	if outcome.err != nil {
 		return protocol.RunResult{}, outcome.err
@@ -249,12 +293,12 @@ func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key st
 	}
 	workDir := filepath.Join(s.work, filepath.FromSlash(k.CWD))
 	home, _ := os.UserHomeDir()
-	profile := darwinProfile(s.work, s.scratch, rt.Prefix, home)
+	profile := darwinProfile(s.work, s.scratch, rt.Prefix, home, k.Volumes, k.NetworkAllow)
 
 	args := append([]string{"-p", profile, rt.Real}, rt.Args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
 	cmd.Dir = workDir
-	cmd.Env = mergeRuntimeEnv(runtimeEnv(rt, s.work, s.scratch), k.Env)
+	cmd.Env = mergeRuntimeEnv(mergeRuntimeEnv(runtimeEnv(rt, s.work, s.scratch), resolveSecretEnv(k.Secrets, e.opts.SecretsProvider, e.opts.SecretsFile)), k.Env)
 	cmd.SysProcAttr = darwinSysProcAttr()
 
 	warnings := []string{darwinSeatbeltWarning}
@@ -265,7 +309,7 @@ func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key st
 	return w, nil
 }
 
-func darwinProfile(work, scratch, runtimeRoot, home string) string {
+func darwinProfile(work, scratch, runtimeRoot, home string, volumes []protocol.Volume, networkAllow []string) string {
 	var b strings.Builder
 	q := func(p string) string { return sbplQuote(p) }
 	b.WriteString("(version 1)\n")
@@ -286,13 +330,38 @@ func darwinProfile(work, scratch, runtimeRoot, home string) string {
 	if home != "" {
 		b.WriteString("  (subpath " + q(filepath.Join(home, "Library")) + ")\n")
 	}
+	for _, v := range volumes {
+		b.WriteString("  (subpath " + q(v.HostPath) + ")\n")
+	}
 	if home != "" {
 		for _, sub := range []string{".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config", ".netrc", ".npmrc", ".git-credentials"} {
 			b.WriteString("(deny file-read* (subpath " + q(filepath.Join(home, sub)) + "))\n")
 		}
 	}
-	b.WriteString("(allow file-write* (subpath " + q(work) + ") (subpath " + q(scratch) + ") (literal \"/dev/null\"))\n")
-	b.WriteString("(deny network*)\n")
+	// Volumes: read access always; write access only when not read-only.
+	writePaths := []string{work, scratch}
+	for _, v := range volumes {
+		if !v.ReadOnly {
+			writePaths = append(writePaths, v.HostPath)
+		}
+	}
+	var writeSB strings.Builder
+	writeSB.WriteString("(allow file-write* ")
+	for _, p := range writePaths {
+		writeSB.WriteString("(subpath " + q(p) + ") ")
+	}
+	writeSB.WriteString("(literal \"/dev/null\"))\n")
+	b.WriteString(writeSB.String())
+	if len(networkAllow) == 0 {
+		b.WriteString("(deny network*)\n")
+	} else {
+		for _, target := range networkAllow {
+			b.WriteString("(allow network-outbound (remote tcp \"" + target + "\"))\n")
+			b.WriteString("(allow network-outbound (remote udp \"" + target + "\"))\n")
+		}
+		b.WriteString("(allow network* (local ip))\n")
+		b.WriteString("(deny network*)\n")
+	}
 	return b.String()
 }
 

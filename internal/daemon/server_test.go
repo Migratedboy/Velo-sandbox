@@ -33,6 +33,13 @@ func (f *fakeEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol.R
 	return f.runResult, f.runErr
 }
 
+func (f *fakeEngine) RunStream(ctx context.Context, p protocol.RunPayload, onChunk func(stream, data string)) (protocol.RunResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastRun = p
+	return f.runResult, f.runErr
+}
+
 func (f *fakeEngine) Diff(ctx context.Context, sandboxID string) (protocol.DiffResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

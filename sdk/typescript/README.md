@@ -22,6 +22,8 @@ await sb.commit(); // copies winning changes to the host; or await sb.kill() to 
 
 `fileDiffs` lists cumulative pending changes in the sandbox at that point. `sb.diff()` fetches them without running code. `sb.kill()` is idempotent. `sb.commit()` and `sb.kill()` clear `sb.id`.
 
+`sb.runStream(code, options?)` runs code with streaming output: pass `{ onStdout, onStderr }` to receive chunks as they arrive. The returned `RunResult` also contains the full accumulated `stdout` and `stderr`. Volumes, secrets, and networkAllow are accepted in the per-run options.
+
 Each `FileDiff` has `path`, `change` (`"added" | "modified" | "deleted"`), `kind` (`"file" | "symlink" | "directory"`), optional octal `mode` (for example `"0755"`), `size`, symlink `target`, UTF-8 `content`, binary `contentBase64`, or `contentOmitted: true` when over the 256 KiB file / 4 MiB total limit. Commit applies files, symlinks with relative in-workspace targets, modes, and empty directories; FIFOs, sockets, and device nodes are ignored.
 
 ## Options
@@ -37,7 +39,15 @@ new Sandbox({
   endpoint: "tcp://127.0.0.1:7522",  // default on win32; unix:///tmp/sandbox-engine.sock elsewhere
   token: process.env.SANDBOX_ENGINE_TOKEN,
   pathStyle: "auto",                 // "auto" | "posix" | "windows"
+  env: { FOO: "bar" },               // merged on top of the clean base env
 });
+
+// Per-run options also accept volumes, secrets, and networkAllow:
+// sb.run(code, {
+//   volumes: [{ hostPath: "/host/dir", sandboxPath: "vol", readOnly: false }],
+//   secrets: ["API_KEY"],              // becomes SANDBOX_SECRET_API_KEY, redacted to ***
+//   networkAllow: ["example.com:443"], // empty means deny all
+// });
 ```
 
 Environment: `SANDBOX_ENGINE_ENDPOINT`, `SANDBOX_ENGINE_SOCKET` (Unix path), `SANDBOX_ENGINE_TOKEN`.

@@ -32,6 +32,15 @@ sb.commit()  # apply changed files to the host; or sb.kill() to discard them
 | `token` | `SANDBOX_ENGINE_TOKEN` | Shared token for daemon auth |
 | `request_timeout_ms` | derived from run timeout | Socket timeout per request |
 | `path_style` | `"auto"` | `"auto"` maps Windows drive paths to `/mnt/<drive>` for a WSL2 daemon |
+| `env` | - | Extra environment variables merged on top of the clean base env |
+
+`run()` and `run_stream()` also accept `volumes`, `secrets`, and `network_allow` per run:
+
+- `volumes`: list of `{"hostPath", "sandboxPath", "readOnly"}` dicts. `sandboxPath` must be relative.
+- `secrets`: list of secret names. Each becomes `SANDBOX_SECRET_<NAME>` in the sandbox env; values are redacted to `***`.
+- `network_allow`: list of `"host:port"` targets. Empty means deny all.
+
+`run_stream(code, on_stdout=..., on_stderr=..., ...)` runs code with streaming output and calls the callbacks as chunks arrive. The returned `RunResult` also contains the full accumulated `stdout` and `stderr`.
 
 Endpoint resolution order: `endpoint`, `socket_path`, `SANDBOX_ENGINE_ENDPOINT`, `SANDBOX_ENGINE_SOCKET`, then `tcp://127.0.0.1:7522` on Windows or `unix:///tmp/sandbox-engine.sock` elsewhere.
 

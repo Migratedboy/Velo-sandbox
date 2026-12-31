@@ -86,7 +86,7 @@ type workerOutcome struct {
 	err       error
 }
 
-func runWarmWorker(ctx context.Context, w *warmWorker, code string, timeout time.Duration) workerOutcome {
+func runWarmWorker(ctx context.Context, w *warmWorker, code string, timeout time.Duration, onChunk func(stream, data string)) workerOutcome {
 	writeDone := make(chan error, 1)
 	go func() {
 		_, err := io.WriteString(w.stdin, code)
@@ -98,6 +98,38 @@ func runWarmWorker(ctx context.Context, w *warmWorker, code string, timeout time
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+
+	// Streaming: poll buffers and emit chunks.
+	var streamDone chan struct{}
+	if onChunk != nil {
+		streamDone = make(chan struct{})
+		go func() {
+			defer close(streamDone)
+			lastOut, lastErr := 0, 0
+			for {
+				select {
+				case <-w.done:
+					// final flush
+					if s := w.stdout.String(); len(s) > lastOut {
+						onChunk("stdout", s[lastOut:])
+					}
+					if s := w.stderr.String(); len(s) > lastErr {
+						onChunk("stderr", s[lastErr:])
+					}
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+				if s := w.stdout.String(); len(s) > lastOut {
+					onChunk("stdout", s[lastOut:])
+					lastOut = len(s)
+				}
+				if s := w.stderr.String(); len(s) > lastErr {
+					onChunk("stderr", s[lastErr:])
+					lastErr = len(s)
+				}
+			}
+		}()
+	}
 
 	timedOut := false
 	canceled := false
@@ -116,6 +148,12 @@ func runWarmWorker(ctx context.Context, w *warmWorker, code string, timeout time
 	select {
 	case <-writeDone:
 	case <-time.After(2 * time.Second):
+	}
+	if streamDone != nil {
+		select {
+		case <-streamDone:
+		case <-time.After(2 * time.Second):
+		}
 	}
 	w.finish()
 

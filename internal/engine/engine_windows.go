@@ -21,6 +21,10 @@ func (e *windowsEngine) Run(ctx context.Context, payload protocol.RunPayload) (p
 	return protocol.RunResult{}, NewError(protocol.CodeUnsupported, "%s", windowsWSL2Hint)
 }
 
+func (e *windowsEngine) RunStream(ctx context.Context, payload protocol.RunPayload, onChunk func(stream, data string)) (protocol.RunResult, error) {
+	return protocol.RunResult{}, NewError(protocol.CodeUnsupported, "%s", windowsWSL2Hint)
+}
+
 func (e *windowsEngine) Diff(ctx context.Context, sandboxID string) (protocol.DiffResult, error) {
 	return protocol.DiffResult{}, NewError(protocol.CodeUnsupported, "%s", windowsWSL2Hint)
 }

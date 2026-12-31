@@ -104,12 +104,16 @@ jobs:
           printf 'nested\n' > /tmp/sb-ws/sub/c.txt
           printf 'LOCAL_OK\n' > /tmp/sb-ws/.env
           printf 'TOPSECRET\n' > /tmp/sb-secret-macos.env
+          rm -rf /tmp/sb-volhost-macos
+          mkdir -p /tmp/sb-volhost-macos
+          printf 'volume-hello-macos\n' > /tmp/sb-volhost-macos/hello.txt
+          printf '{"MACOS_SECRET":"TOPSECRET"}' > /tmp/sb-secrets-macos.json
       - name: Run macOS smoke
         env:
           SB_WORKSPACE: /tmp/sb-ws
           SB_SECRET: /tmp/sb-secret-macos.env
         run: |
-          ./build/sandboxd serve --listen unix:///tmp/sandbox-engine.sock &
+          ./build/sandboxd serve --listen unix:///tmp/sandbox-engine.sock --secrets-file /tmp/sb-secrets-macos.json &
           DAEMON_PID=$!
           for i in $(seq 1 30); do
             if node sdk/typescript/dist/cli.js ping >/dev/null 2>&1; then break; fi

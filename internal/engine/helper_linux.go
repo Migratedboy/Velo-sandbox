@@ -11,27 +11,30 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"sandboxengine/internal/protocol"
 )
 
 type linuxChildConfig struct {
-	Workspace       string   `json:"workspace"`
-	Merged          string   `json:"merged"`
-	Upper           string   `json:"upper"`
-	Work            string   `json:"work"`
-	Scratch         string   `json:"scratch"`
-	CWD             string   `json:"cwd"`
-	Exe             string   `json:"exe"`
-	ExeName         string   `json:"exeName"`
-	Args            []string `json:"args"`
-	Env             []string `json:"env"`
-	RuntimeRoot     string   `json:"runtimeRoot"`
-	SensitivePaths  []string `json:"sensitivePaths"`
-	MemoryMiB       int      `json:"memoryMiB"`
-	CPUCores        float64  `json:"cpuCores"`
-	TimeoutMs       int      `json:"timeoutMs"`
-	NProcLimit      int      `json:"nprocLimit"`
-	AllowDegradedFS bool     `json:"allowDegradedFS"`
-	ForceDegradedFS bool     `json:"forceDegradedFS"`
+	Workspace       string            `json:"workspace"`
+	Merged          string            `json:"merged"`
+	Upper           string            `json:"upper"`
+	Work            string            `json:"work"`
+	Scratch         string            `json:"scratch"`
+	CWD             string            `json:"cwd"`
+	Exe             string            `json:"exe"`
+	ExeName         string            `json:"exeName"`
+	Args            []string          `json:"args"`
+	Env             []string          `json:"env"`
+	RuntimeRoot     string            `json:"runtimeRoot"`
+	SensitivePaths  []string          `json:"sensitivePaths"`
+	Volumes         []protocol.Volume `json:"volumes,omitempty"`
+	MemoryMiB       int               `json:"memoryMiB"`
+	CPUCores        float64           `json:"cpuCores"`
+	TimeoutMs       int               `json:"timeoutMs"`
+	NProcLimit      int               `json:"nprocLimit"`
+	AllowDegradedFS bool              `json:"allowDegradedFS"`
+	ForceDegradedFS bool              `json:"forceDegradedFS"`
 }
 
 // RunLinuxChild is the hidden helper entry point. The parent starts it with
@@ -87,6 +90,25 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 	}
 	helperDebug("overlay ok")
 
+	// Mount volumes into the overlay.
+	for _, vol := range cfg.Volumes {
+		hostPath := vol.HostPath
+		sbPath := filepath.Join(cfg.Merged, filepath.FromSlash(vol.SandboxPath))
+		if err := os.MkdirAll(filepath.Dir(sbPath), 0o755); err != nil {
+			return fmt.Errorf("create volume parent: %w", err)
+		}
+		if err := os.MkdirAll(sbPath, 0o755); err != nil {
+			return fmt.Errorf("create volume mountpoint: %w", err)
+		}
+		flags := uintptr(syscall.MS_BIND)
+		if vol.ReadOnly {
+			flags |= syscall.MS_RDONLY
+		}
+		if err := syscall.Mount(hostPath, sbPath, "", flags, ""); err != nil {
+			return fmt.Errorf("mount volume %s: %w", hostPath, err)
+		}
+	}
+
 	scratchOpts := fmt.Sprintf("size=%dm,mode=1777", LinuxDefaultScratchMiB)
 	if err := syscall.Mount("tmpfs", cfg.Scratch, "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, scratchOpts); err != nil {
 		return fmt.Errorf("mount scratch tmpfs: %w", err)
@@ -114,7 +136,16 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 	}
 	if abi >= 1 {
 		roDirs := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/sys", cfg.RuntimeRoot}
-		if err := applyLandlock(roDirs, []string{cfg.Merged, cfg.Scratch}, "/dev"); err != nil {
+		rwDirs := []string{cfg.Merged, cfg.Scratch}
+		for _, vol := range cfg.Volumes {
+			sbPath := filepath.Join(cfg.Merged, filepath.FromSlash(vol.SandboxPath))
+			if vol.ReadOnly {
+				roDirs = append(roDirs, sbPath)
+			} else {
+				rwDirs = append(rwDirs, sbPath)
+			}
+		}
+		if err := applyLandlock(roDirs, rwDirs, "/dev"); err != nil {
 			if !cfg.AllowDegradedFS {
 				return fmt.Errorf("landlock: %w", err)
 			}
