@@ -2,6 +2,7 @@ package engine
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -380,6 +381,66 @@ func TestRedactSecretsInOutcome(t *testing.T) {
 	redactSecretsInOutcome(&o2, nil, nil, "")
 	if o2.stdout != "hi" || o2.stderr != "ho" {
 		t.Errorf("outcome2 = %+v", o2)
+	}
+}
+
+func TestResolveRuntimeFileBased(t *testing.T) {
+	cases := []struct {
+		input    string
+		compiler string
+		wantName string
+	}{
+		{"rust", "rustc", "rust"},
+		{"java", "java", "java"},
+		{"go", "go", "go"},
+	}
+	for _, tc := range cases {
+		if _, err := exec.LookPath(tc.compiler); err != nil {
+			t.Skipf("%s not on PATH: %v", tc.compiler, err)
+		}
+		rt, err := resolveRuntime(tc.input)
+		if err != nil {
+			t.Fatalf("%s: resolveRuntime: %v", tc.input, err)
+		}
+		if rt.Name != tc.wantName {
+			t.Errorf("%s: Name = %q, want %q", tc.input, rt.Name, tc.wantName)
+		}
+		if !rt.FileBased {
+			t.Errorf("%s: FileBased = false, want true", tc.input)
+		}
+		if len(rt.Args) != 2 || rt.Args[0] != "-c" {
+			t.Errorf("%s: Args = %v, want [-c <script>]", tc.input, rt.Args)
+		}
+		if !strings.Contains(rt.Args[1], "cat >") {
+			t.Errorf("%s: script does not read stdin into a temp file", tc.input)
+		}
+	}
+}
+
+func TestCleanFileBasedBuildDirs(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{".sb-go", ".sb-rs"} {
+		d := filepath.Join(root, "sub", name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "out"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// unrelated dir must survive
+	keep := filepath.Join(root, "keep")
+	if err := os.MkdirAll(keep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cleanFileBasedBuildDirs(root)
+	for _, name := range []string{".sb-go", ".sb-rs"} {
+		if _, err := os.Stat(filepath.Join(root, "sub", name)); !os.IsNotExist(err) {
+			t.Errorf("%s not removed: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("unrelated dir removed: %v", err)
 	}
 }
 

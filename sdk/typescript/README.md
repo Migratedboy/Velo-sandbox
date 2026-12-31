@@ -31,7 +31,7 @@ Each `FileDiff` has `path`, `change` (`"added" | "modified" | "deleted"`), `kind
 ```ts
 new Sandbox({
   workspace: "D:\\proj\\app",        // maps to /mnt/d/proj/app for a WSL2 daemon
-  runtime: "node",                   // "node" | "python" | "bash" | "ruby" | "php" | "go" | "rust" | "java" | aliases
+  runtime: "node",                   // "node" | "python" | "bash" | "ruby" | "php" | "go" | "rust" | "java" | aliases (Java source must define Main or no public class)
   cwd: ".",                          // relative to workspace
   timeoutMs: 5000,                   // daemon default 5000
   maxMemoryMiB: 512,                 // daemon default 512
