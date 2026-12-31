@@ -34,6 +34,7 @@ type darwinSession struct {
 	dir       string
 	work      string
 	scratch   string
+	volumes   []protocol.Volume
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -249,6 +250,7 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 	}
 	warnings := append([]string(nil), w.warnings...)
 	outcome := runWarmWorker(ctx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond, onChunk)
+	s.volumes = p.Volumes
 	redactSecretsInOutcome(&outcome, p.Secrets, s.engine.opts.SecretsProvider, s.engine.opts.SecretsFile)
 	elapsed := time.Since(started)
 	if outcome.err != nil {
@@ -259,6 +261,7 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 	if err != nil {
 		return protocol.RunResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
+	changes = filterVolumeChanges(changes, s.volumes)
 	diffs := materializeDiffs(changes)
 	s.pool.Replenish(key)
 
@@ -292,6 +295,22 @@ func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key st
 		return nil, NewError(protocol.CodeUnsupported, "macOS sandbox-exec is not available; install a macOS release with Seatbelt or use the microVM backend")
 	}
 	workDir := filepath.Join(s.work, filepath.FromSlash(k.CWD))
+	// Materialize volume mounts as symlinks so the host directory is reachable
+	// at sandboxPath inside the work clone (matching the Linux bind-mount contract).
+	for _, v := range k.Volumes {
+		rel, err := safeRelPath(v.SandboxPath)
+		if err != nil {
+			return nil, NewError(protocol.CodeBadRequest, "invalid volume sandboxPath %q: %v", v.SandboxPath, err)
+		}
+		target := filepath.Join(s.work, filepath.FromSlash(rel))
+		_ = os.RemoveAll(target)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return nil, NewError(protocol.CodeSetup, "prepare volume path: %v", err)
+		}
+		if err := os.Symlink(v.HostPath, target); err != nil {
+			return nil, NewError(protocol.CodeSetup, "link volume %q: %v", v.HostPath, err)
+		}
+	}
 	home, _ := os.UserHomeDir()
 	profile := darwinProfile(s.work, s.scratch, rt.Prefix, home, k.Volumes, k.NetworkAllow)
 
@@ -365,6 +384,37 @@ func darwinProfile(work, scratch, runtimeRoot, home string, volumes []protocol.V
 	return b.String()
 }
 
+func filterVolumeChanges(changes []rawChange, volumes []protocol.Volume) []rawChange {
+	if len(volumes) == 0 {
+		return changes
+	}
+	prefixes := make([]string, 0, len(volumes))
+	for _, v := range volumes {
+		sp := filepath.ToSlash(filepath.Clean(v.SandboxPath))
+		if sp == "." || sp == "" {
+			continue
+		}
+		prefixes = append(prefixes, sp)
+	}
+	if len(prefixes) == 0 {
+		return changes
+	}
+	out := make([]rawChange, 0, len(changes))
+	for _, c := range changes {
+		excluded := false
+		for _, prefix := range prefixes {
+			if c.Path == prefix || strings.HasPrefix(c.Path, prefix+"/") {
+				excluded = true
+				break
+			}
+		}
+		if !excluded {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func sbplQuote(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
@@ -409,6 +459,7 @@ func (e *darwinEngine) Diff(ctx context.Context, sandboxID string) (protocol.Dif
 	if err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
+	changes = filterVolumeChanges(changes, s.volumes)
 	return protocol.DiffResult{SandboxID: s.id, Files: materializeDiffs(changes)}, nil
 }
 
@@ -429,6 +480,7 @@ func (e *darwinEngine) Commit(ctx context.Context, sandboxID string) (protocol.D
 	if err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
+	changes = filterVolumeChanges(changes, s.volumes)
 	files := materializeDiffs(changes)
 	if err := commitChanges(s.workspace, changes); err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "commit changes: %v", err)

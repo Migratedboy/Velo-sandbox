@@ -208,11 +208,11 @@ console.log('spawn_pipe_error=' + (sp.error ? sp.error.code : 'none'));
   console.log("[ok] streaming", JSON.stringify({ chunks: chunks.length }));
 }
 
-// 9. Volumes: host path is readable inside the sandbox (macOS Seatbelt allowlist).
+// 9. Volumes: host directory is reachable at sandboxPath inside the sandbox.
 {
   const volHost = process.env.SB_VOLUME_HOST ?? "/tmp/sb-volhost-macos";
   const sb = new Sandbox({ ...base, runtime: "bash" });
-  const r = await sb.run(`cat ${volHost}/hello.txt`, { volumes: [{ hostPath: volHost, sandboxPath: "vol" }], timeoutMs: 5000 });
+  const r = await sb.run("cat vol/hello.txt", { volumes: [{ hostPath: volHost, sandboxPath: "vol" }], timeoutMs: 5000 });
   assert.equal(r.exitCode, 0, r.stderr);
   assert.equal(r.stdout.trim(), "volume-hello-macos");
   await sb.kill();

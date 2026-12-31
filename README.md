@@ -232,7 +232,7 @@ await sb.kill();
 
 The daemon requires `/usr/bin/sandbox-exec`. It clones the workspace with `cp -cR` (APFS copy-on-write) and falls back to `cp -R`. This backend compiles for `darwin/arm64` and `darwin/amd64` and is now exercised on real macOS hardware (GitHub Actions `macos-latest`, arm64) by `.github/workflows/ci.yml`: Go tests, `go vet`, the TypeScript and Python SDK tests, and `scripts/live-macos-smoke.mjs` all pass there. The smoke covers Bash, Python, and Node runs, piped stdio, network blocking, host-secret blocking, timeout, commit, rollback, plus volumes, secrets, streaming, and networkAllow.
 
-**macOS volume caveat:** volumes do not bind-mount on macOS. Instead, the host path is allowlisted in the Seatbelt profile for reads (and writes when `readOnly` is false) at its original location; `sandboxPath` is ignored. Read `hostPath` directly inside the sandbox.
+**macOS volume note:** volumes are linked into the work clone at `sandboxPath` (symlink), so code reads and writes them at `sandboxPath` just like on Linux. The Seatbelt profile also allowlists `hostPath` for the case where the sandbox resolves the link. `readOnly` controls write access.
 
 ---
 
@@ -259,7 +259,7 @@ await sb.commit();                                        // or: await sb.kill()
 | `cwd` | Relative working directory inside the workspace. Default `"."`. |
 | `timeoutMs`, `maxMemoryMiB`, `maxCpuCores` | Per-run limits; omitted values use daemon defaults. |
 | `env` | Extra environment variables merged on top of the sandbox's clean base env. Keys must be valid POSIX variable names. Host env is never inherited. |
-| `volumes` | Mount host directories into the sandbox (per run). Each entry: `{ hostPath, sandboxPath, readOnly? }`. `sandboxPath` must be relative. On Linux the host path is bind-mounted at `sandboxPath` inside the workspace. On macOS the host path is allowlisted for reads (and writes when `readOnly` is false) at its original location; `sandboxPath` is ignored there. |
+| `volumes` | Mount host directories into the sandbox (per run). Each entry: `{ hostPath, sandboxPath, readOnly? }`. `sandboxPath` must be relative. On Linux the host path is bind-mounted at `sandboxPath` inside the workspace. On macOS the host directory is linked at `sandboxPath` (symlink) and the host path is also allowlisted; `readOnly` controls write access. |
 | `secrets` | Secret names to inject from the daemon's secrets provider (per run). Each name becomes `SANDBOX_SECRET_<NAME>` in the sandbox env. Values are redacted to `***` in stdout/stderr. |
 | `networkAllow` | Allowed outbound targets as `host:port` (per run). Empty means deny all. Enforced by Seatbelt on macOS; Linux has no outbound path regardless. |
 | `endpoint` | `unix:///path` or `tcp://127.0.0.1:port`. |
