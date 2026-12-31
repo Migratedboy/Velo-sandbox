@@ -285,7 +285,7 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 	if rt.FileBased {
 		w.killAndWait()
 	}
-	cleanFileBasedBuildDirs(s.merged)
+	cleanFileBasedBuildDirs(s.upper)
 	if outcome.err != nil {
 		return protocol.RunResult{}, outcome.err
 	}

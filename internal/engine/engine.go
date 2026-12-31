@@ -315,16 +315,38 @@ func cleanFileBasedBuildDirs(root string) {
 	if strings.TrimSpace(root) == "" {
 		return
 	}
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+	for attempt := 0; attempt < 5; attempt++ {
+		found := false
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() && (d.Name() == ".sb-go" || d.Name() == ".sb-rs") {
+				found = true
+				if err := os.RemoveAll(path); err != nil {
+					// retry later
+				}
+				return filepath.SkipDir
+			}
 			return nil
+		})
+		// check if any remain
+		remaining := false
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() && (d.Name() == ".sb-go" || d.Name() == ".sb-rs") {
+				remaining = true
+			}
+			return nil
+		})
+		if !remaining {
+			return
 		}
-		if d.IsDir() && (d.Name() == ".sb-go" || d.Name() == ".sb-rs") {
-			_ = os.RemoveAll(path)
-			return filepath.SkipDir
-		}
-		return nil
-	})
+		time.Sleep(50 * time.Millisecond)
+		_ = found
+	}
 }
 
 func filterVolumeChanges(changes []rawChange, volumes []protocol.Volume) []rawChange {
