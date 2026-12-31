@@ -1,4 +1,4 @@
-# sandbox-engine (Python)
+# velo-sandbox (Python)
 
 Synchronous Python client for the local `sandboxd` daemon. It uses only the Python standard library.
 
@@ -42,7 +42,7 @@ sb.commit()  # apply changed files to the host; or sb.kill() to discard them
 
 `run_stream(code, on_stdout=..., on_stderr=..., ...)` runs code with streaming output and calls the callbacks as chunks arrive. The returned `RunResult` also contains the full accumulated `stdout` and `stderr`.
 
-Endpoint resolution order: `endpoint`, `socket_path`, `SANDBOX_ENGINE_ENDPOINT`, `SANDBOX_ENGINE_SOCKET`, then `tcp://127.0.0.1:7522` on Windows or `unix:///tmp/sandbox-engine.sock` elsewhere.
+Endpoint resolution order: `endpoint`, `socket_path`, `SANDBOX_ENGINE_ENDPOINT`, `SANDBOX_ENGINE_SOCKET`, then `tcp://127.0.0.1:7522` on Windows or `unix:///tmp/velo-sandbox.sock` elsewhere.
 
 `run(code, runtime=..., cwd=..., timeout_ms=..., max_memory_mib=..., max_cpu_cores=...)` returns `RunResult` with snake_case fields: `sandbox_id`, `stdout`, `stderr`, `exit_code`, `duration_ms`, `timed_out`, `truncated`, `warm_hit`, `warnings`, `file_diffs`. Each `FileDiff` has `path`, `change`, `size`, `content`, `content_omitted`, `kind` (`file`, `symlink`, or `directory`; defaults to `file`), `mode` (octal text), `target` (symlink destination), and `content_base64` (raw bytes for binary files within the content limit). Errors raise `SandboxError` with `code`, `message`, and `request_id`.
 

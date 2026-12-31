@@ -1,4 +1,4 @@
-# sandbox-engine (TypeScript SDK)
+# velo-sandbox (TypeScript SDK)
 
 Promise-based Node.js client (and `sb` CLI) for the local `sandboxd` ephemeral sandbox engine. Works on Linux and macOS with a Unix socket, and on Windows against a WSL2 daemon over loopback TCP.
 
@@ -12,7 +12,7 @@ npm run build
 ## Usage
 
 ```ts
-import { Sandbox } from "sandbox-engine";
+import { Sandbox } from "velo-sandbox";
 
 const sb = new Sandbox({ workspace: process.cwd(), runtime: "node" });
 const result = await sb.run("const fs = require('node:fs'); fs.writeFileSync('out.txt', 'ok\\n'); console.log('done');");
@@ -36,7 +36,7 @@ new Sandbox({
   timeoutMs: 5000,                   // daemon default 5000
   maxMemoryMiB: 512,                 // daemon default 512
   maxCpuCores: 1.0,                  // daemon default 1.0 core (+ burst on cgroup v2)
-  endpoint: "tcp://127.0.0.1:7522",  // default on win32; unix:///tmp/sandbox-engine.sock elsewhere
+  endpoint: "tcp://127.0.0.1:7522",  // default on win32; unix:///tmp/velo-sandbox.sock elsewhere
   token: process.env.SANDBOX_ENGINE_TOKEN,
   pathStyle: "auto",                 // "auto" | "posix" | "windows"
   env: { FOO: "bar" },               // merged on top of the clean base env
@@ -58,7 +58,7 @@ Failures reject with `SandboxError { code, message, requestId? }`. Common codes:
 
 ## CLI (`sb`)
 
-`npm install -g sandbox-engine` (or `npm link` in this folder) installs `sb`. After `npm run build`, run it directly with `node dist/cli.js`.
+`npm install -g velo-sandbox` (or `npm link` in this folder) installs `sb`. After `npm run build`, run it directly with `node dist/cli.js`.
 
 ```bash
 sb run --workspace . --runtime node "console.log('hello')"
@@ -80,7 +80,7 @@ From Windows, start the daemon with the sibling Linux binary:
 .\build\sandboxd-windows-amd64.exe serve --listen tcp://127.0.0.1:7522 --token $env:SANDBOX_ENGINE_TOKEN
 ```
 
-This launches the Linux daemon in WSL2. It also finds a real Linux `node` binary for the Node runtime. If WSL has none, the launcher installs Node.js 22.15.0 once at `~/.local/share/sandbox-engine/node`; use `--wsl-node PATH` to pick a specific binary. You can also run `sandboxd serve --listen tcp://127.0.0.1:7522` inside WSL2 directly. Then from Windows, pass a drive path (`D:\proj\app`) or an UNC path (`\\wsl.localhost\Ubuntu\home\me\proj`). The SDK translates them to the WSL2 daemon paths. Use `pathStyle: "posix"` to pass a path through unchanged.
+This launches the Linux daemon in WSL2. It also finds a real Linux `node` binary for the Node runtime. If WSL has none, the launcher installs Node.js 22.15.0 once at `~/.local/share/velo-sandbox/node`; use `--wsl-node PATH` to pick a specific binary. You can also run `sandboxd serve --listen tcp://127.0.0.1:7522` inside WSL2 directly. Then from Windows, pass a drive path (`D:\proj\app`) or an UNC path (`\\wsl.localhost\Ubuntu\home\me\proj`). The SDK translates them to the WSL2 daemon paths. Use `pathStyle: "posix"` to pass a path through unchanged.
 
 ## Tests
 
