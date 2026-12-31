@@ -248,7 +248,8 @@ func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key st
 		return nil, NewError(protocol.CodeUnsupported, "macOS sandbox-exec is not available; install a macOS release with Seatbelt or use the microVM backend")
 	}
 	workDir := filepath.Join(s.work, filepath.FromSlash(k.CWD))
-	profile := darwinProfile(s.work, s.scratch, rt.Prefix)
+	home, _ := os.UserHomeDir()
+	profile := darwinProfile(s.work, s.scratch, rt.Prefix, home)
 
 	args := append([]string{"-p", profile, rt.Real}, rt.Args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
@@ -264,7 +265,7 @@ func (e *darwinEngine) spawnDarwin(ctx context.Context, s *darwinSession, key st
 	return w, nil
 }
 
-func darwinProfile(work, scratch, runtimeRoot string) string {
+func darwinProfile(work, scratch, runtimeRoot, home string) string {
 	var b strings.Builder
 	q := func(p string) string { return sbplQuote(p) }
 	b.WriteString("(version 1)\n")
@@ -277,6 +278,11 @@ func darwinProfile(work, scratch, runtimeRoot string) string {
 	b.WriteString("(allow file-map-executable)\n")
 	b.WriteString("(allow file-read*)\n")
 	b.WriteString("(deny file-read* (subpath \"/tmp\") (subpath \"/private/tmp\"))\n")
+	if home != "" {
+		for _, sub := range []string{".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config", ".netrc", ".npmrc", ".git-credentials"} {
+			b.WriteString("(deny file-read* (subpath \"" + q(filepath.Join(home, sub)) + "\"))\n")
+		}
+	}
 	b.WriteString("(allow file-write* (subpath " + q(work) + ") (subpath " + q(scratch) + ") (literal \"/dev/null\"))\n")
 	b.WriteString("(deny network*)\n")
 	return b.String()
