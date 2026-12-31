@@ -95,6 +95,9 @@ jobs:
         run: |
           go build -o build/sandboxd ./cmd/sandboxd
           cd sdk/typescript && npm install && npm run build
+      - name: Debug sandbox-exec python
+        run: |
+          /usr/bin/sandbox-exec -p '(version 1)(deny default)(allow process*)(allow signal (target self))(allow sysctl-read)(allow mach-lookup)(allow file-read-metadata)(allow file-map-executable)(allow file-read*)(allow file-write* (subpath "/dev"))' /Library/Frameworks/Python.framework/Versions/3.11/bin/python3.11 -c 'print("manual-py-ok")' ; echo "rc=$?"
       - name: Prepare workspace and secret
         run: |
           rm -rf /tmp/sb-ws
