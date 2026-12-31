@@ -255,7 +255,7 @@ await sb.commit();                                        // or: await sb.kill()
 | Option | Meaning |
 |--------|---------|
 | `workspace` | Host workspace. Required. Read-only base. |
-| `runtime` | `"node"` (default), `"python"`, `"bash"`, `"ruby"`, `"php"`, `"go"`, `"rust"`, `"java"`, or an alias such as `node22`, `python3`, `ruby3`, `php8`. Go, Rust, and Java use a file-based execution model (source is written to a temp file and compiled/run). Java source must define a `public class Main`. |
+| `runtime` | `"node"` (default), `"python"`, `"bash"`, `"ruby"`, `"php"`, `"go"`, `"rust"`, `"java"`, or an alias such as `node22`, `python3`, `ruby3`, `php8`. Go, Rust, and Java use a file-based execution model (source is written to a temp file and compiled/run). Java source must define a `public class Main`, or no public class (the runtime saves the source as `Main.java`). |
 | `cwd` | Relative working directory inside the workspace. Default `"."`. |
 | `timeoutMs`, `maxMemoryMiB`, `maxCpuCores` | Per-run limits; omitted values use daemon defaults. |
 | `env` | Extra environment variables merged on top of the sandbox's clean base env. Keys must be valid POSIX variable names. Host env is never inherited. |
