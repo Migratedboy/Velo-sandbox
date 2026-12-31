@@ -1,5 +1,9 @@
 # sandbox-engine
 
+<p align="center">
+  <img src="assets/hero.gif" alt="sandbox-engine animated banner" width="100%">
+</p>
+
 Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daemon is Go. It ships TypeScript and Python SDKs and an `sb` CLI. The design target is local execution with copy-on-write isolation, strict default security, and millisecond warm-start latency.
 
 **Target platforms:** Linux (native), macOS (Seatbelt), Windows via WSL2.  
