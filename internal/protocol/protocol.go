@@ -51,14 +51,14 @@ type ErrorBody struct {
 
 // RunPayload starts or continues a sandbox run.
 type RunPayload struct {
-	SandboxID    string            `json:"sandboxId,omitempty"`
-	Workspace    string            `json:"workspace,omitempty"`
-	Code         string            `json:"code"`
-	Runtime      string            `json:"runtime,omitempty"`
-	CWD          string            `json:"cwd,omitempty"`
-	TimeoutMs    int               `json:"timeoutMs,omitempty"`
-	MaxMemoryMiB int               `json:"maxMemoryMiB,omitempty"`
-	MaxCPUCores  float64           `json:"maxCpuCores,omitempty"`
+	SandboxID    string  `json:"sandboxId,omitempty"`
+	Workspace    string  `json:"workspace,omitempty"`
+	Code         string  `json:"code"`
+	Runtime      string  `json:"runtime,omitempty"`
+	CWD          string  `json:"cwd,omitempty"`
+	TimeoutMs    int     `json:"timeoutMs,omitempty"`
+	MaxMemoryMiB int     `json:"maxMemoryMiB,omitempty"`
+	MaxCPUCores  float64 `json:"maxCpuCores,omitempty"`
 	// Env adds extra environment variables on top of the sandbox's clean base env.
 	// Keys must be valid POSIX env var names; values are passed through verbatim.
 	Env map[string]string `json:"env,omitempty"`
