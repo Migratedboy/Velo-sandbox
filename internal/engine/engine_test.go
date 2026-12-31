@@ -444,6 +444,34 @@ func TestCleanFileBasedBuildDirs(t *testing.T) {
 	}
 }
 
+func TestHostSnapshotAndHostChanged(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snap := hostSnapshot(root)
+	if len(snap) != 1 {
+		t.Fatalf("snapshot len = %d, want 1", len(snap))
+	}
+	if hostChanged(root, snap) {
+		t.Error("expected no change immediately after snapshot")
+	}
+	// modify file
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !hostChanged(root, snap) {
+		t.Error("expected change after modifying file")
+	}
+	// add file
+	if err := os.WriteFile(filepath.Join(root, "b.txt"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !hostChanged(root, snap) {
+		t.Error("expected change after adding file")
+	}
+}
+
 func TestFilterVolumeChanges(t *testing.T) {
 	changes := []rawChange{
 		{Path: "vol/hello.txt", Change: "added"},

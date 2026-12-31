@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
@@ -212,6 +214,41 @@ func TestDispatchErrors(t *testing.T) {
 	emptyOp := call(t, addr, protocol.Request{ReqID: "e1"})
 	if emptyOp.OK || emptyOp.Error == nil || emptyOp.Error.Code != protocol.CodeInvalid {
 		t.Errorf("empty op response = %+v", emptyOp)
+	}
+}
+
+func TestAuditLog(t *testing.T) {
+	fake := &fakeEngine{runResult: protocol.RunResult{SandboxID: "sb_1"}}
+	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	srv := &Server{Engine: fake, Version: "test", AuditLog: logPath}
+	addr, _ := startTestServer(t, srv)
+	resp := call(t, addr, protocol.Request{ReqID: "r1", Op: protocol.OpPing})
+	if !resp.OK {
+		t.Fatalf("PING failed: %+v", resp)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	if len(data) == 0 {
+		t.Fatal("audit log is empty")
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatalf("audit line not JSON: %v\n%s", err, string(data))
+	}
+	if rec["op"] != protocol.OpPing || rec["ok"] != true {
+		t.Errorf("audit record = %+v", rec)
+	}
+}
+
+func TestCommitConflict(t *testing.T) {
+	fake := &fakeEngine{commitErr: engine.NewError(protocol.CodeConflict, "host changed")}
+	srv := &Server{Engine: fake, Version: "test"}
+	addr, _ := startTestServer(t, srv)
+	resp := call(t, addr, protocol.Request{ReqID: "c1", Op: protocol.OpCommit, Payload: []byte(`{"sandboxId":"sb_1"}`)})
+	if resp.OK || resp.Error == nil || resp.Error.Code != protocol.CodeConflict {
+		t.Errorf("commit conflict response = %+v", resp)
 	}
 }
 
