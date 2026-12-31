@@ -97,6 +97,10 @@ jobs:
           cd sdk/typescript && npm install && npm run build
       - name: Debug fs_usage for restricted python
         run: |
+          echo '=== fs layout ==='
+          ls -la /bin | head -3
+          realpath /bin/echo
+          ls -la / | head -30
           rm -rf /tmp/sb-work /tmp/sb-scratch
           mkdir -p /tmp/sb-work /tmp/sb-scratch
           printf '%s\n' '(version 1)' '(deny default)' '(allow process*)' '(allow signal (target self))' '(allow sysctl-read)' '(allow mach-lookup)' '(allow file-read-metadata)' '(allow file-map-executable)' '(allow file-read*' '  (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System")' '  (subpath "/Library") (subpath "/private/etc") (subpath "/dev")' '  (subpath "/private/var") (subpath "/var") (subpath "/opt/homebrew") (subpath "/usr/local")' '  (subpath "/Library/Frameworks/Python.framework/Versions/3.11")' '  (subpath "/Users/runner")' '  (subpath "/tmp/sb-work") (subpath "/tmp/sb-scratch"))' '(allow file-write* (subpath "/tmp/sb-work") (subpath "/tmp/sb-scratch") (literal "/dev/null"))' '(deny network*)' > /tmp/restricted.sb
