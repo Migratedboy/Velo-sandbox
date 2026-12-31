@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -306,6 +307,24 @@ func appendWarning(warnings []string, msg string) []string {
 		}
 	}
 	return append(warnings, msg)
+}
+
+// cleanFileBasedBuildDirs removes compiler build directories left by file-based
+// runtimes (Go, Rust) when a run times out or is killed before cleanup.
+func cleanFileBasedBuildDirs(root string) {
+	if strings.TrimSpace(root) == "" {
+		return
+	}
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() && (d.Name() == ".sb-go" || d.Name() == ".sb-rs") {
+			_ = os.RemoveAll(path)
+			return filepath.SkipDir
+		}
+		return nil
+	})
 }
 
 func filterVolumeChanges(changes []rawChange, volumes []protocol.Volume) []rawChange {

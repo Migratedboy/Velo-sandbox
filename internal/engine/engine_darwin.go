@@ -269,6 +269,7 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 	if rt.FileBased {
 		w.killAndWait()
 	}
+	cleanFileBasedBuildDirs(s.work)
 	if outcome.err != nil {
 		return protocol.RunResult{}, outcome.err
 	}

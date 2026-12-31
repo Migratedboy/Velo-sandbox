@@ -34,11 +34,11 @@ func resolveRuntime(name string) (Runtime, error) {
 		ext      string
 		script   string
 	}{
-		"go":     {"go", "go", `f="$TMPDIR/main.go"; cat > "$f" || exit 1; d="$PWD/.sb-go"; mkdir -p "$d"; (HOME="$TMPDIR" GOTELEMETRY=off TMPDIR="$d" GOCACHE="$d" go run "$f"); rc=$?; rm -rf "$d"; exit $rc`},
-		"golang": {"go", "go", `f="$TMPDIR/main.go"; cat > "$f" || exit 1; d="$PWD/.sb-go"; mkdir -p "$d"; (HOME="$TMPDIR" GOTELEMETRY=off TMPDIR="$d" GOCACHE="$d" go run "$f"); rc=$?; rm -rf "$d"; exit $rc`},
-		"rust":   {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; rustc "$f" -o "$d/out" && "$d/out"; rc=$?; rm -rf "$d"; exit $rc`},
-		"rustc":  {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; rustc "$f" -o "$d/out" && "$d/out"; rc=$?; rm -rf "$d"; exit $rc`},
-		"rs":     {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; rustc "$f" -o "$d/out" && "$d/out"; rc=$?; rm -rf "$d"; exit $rc`},
+		"go":     {"go", "go", `f="$TMPDIR/main.go"; cat > "$f" || exit 1; d="$PWD/.sb-go"; mkdir -p "$d"; trap 'rm -rf "$d"' EXIT HUP INT TERM; HOME="$TMPDIR" GOTELEMETRY=off TMPDIR="$d" GOCACHE="$d" go run "$f"`},
+		"golang": {"go", "go", `f="$TMPDIR/main.go"; cat > "$f" || exit 1; d="$PWD/.sb-go"; mkdir -p "$d"; trap 'rm -rf "$d"' EXIT HUP INT TERM; HOME="$TMPDIR" GOTELEMETRY=off TMPDIR="$d" GOCACHE="$d" go run "$f"`},
+		"rust":   {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; trap 'rm -rf "$d"' EXIT HUP INT TERM; rustc "$f" -o "$d/out" && "$d/out"`},
+		"rustc":  {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; trap 'rm -rf "$d"' EXIT HUP INT TERM; rustc "$f" -o "$d/out" && "$d/out"`},
+		"rs":     {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; trap 'rm -rf "$d"' EXIT HUP INT TERM; rustc "$f" -o "$d/out" && "$d/out"`},
 		"java":    {"java", "java", `f="$TMPDIR/Main.java"; cat > "$f" || exit 1; java "$f"`},
 	}
 	if fb, ok := fileBased[key]; ok {
