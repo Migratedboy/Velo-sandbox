@@ -280,7 +280,7 @@ func darwinProfile(work, scratch, runtimeRoot, home string) string {
 	b.WriteString("(deny file-read* (subpath \"/tmp\") (subpath \"/private/tmp\"))\n")
 	if home != "" {
 		for _, sub := range []string{".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config", ".netrc", ".npmrc", ".git-credentials"} {
-			b.WriteString("(deny file-read* (subpath \"" + q(filepath.Join(home, sub)) + "\"))\n")
+			b.WriteString("(deny file-read* (subpath " + q(filepath.Join(home, sub)) + "))\n")
 		}
 	}
 	b.WriteString("(allow file-write* (subpath " + q(work) + ") (subpath " + q(scratch) + ") (literal \"/dev/null\"))\n")
