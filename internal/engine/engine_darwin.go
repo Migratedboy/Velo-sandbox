@@ -276,12 +276,15 @@ func darwinProfile(work, scratch, runtimeRoot, home string) string {
 	b.WriteString("(allow mach-lookup)\n")
 	b.WriteString("(allow file-read-metadata)\n")
 	b.WriteString("(allow file-map-executable)\n")
-	b.WriteString("(allow file-read*)\n")
-	b.WriteString("(deny file-read* (subpath \"/tmp\") (subpath \"/private/tmp\"))\n")
+	b.WriteString("(allow file-read* (literal \"/\"))\n")
+	b.WriteString("(allow file-read*\n")
+	b.WriteString("  (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\")\n")
+	b.WriteString("  (subpath \"/Library\") (subpath \"/private/etc\") (subpath \"/dev\")\n")
+	b.WriteString("  (subpath \"/private/var\") (subpath \"/var\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\")\n")
+	b.WriteString("  (subpath \"/System/Volumes\")\n")
+	b.WriteString("  (subpath " + q(runtimeRoot) + ") (subpath " + q(work) + ") (subpath " + q(scratch) + "))\n")
 	if home != "" {
-		for _, sub := range []string{".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config", ".netrc", ".npmrc", ".git-credentials", ".zshrc", ".bashrc", ".bash_history", ".zsh_history"} {
-			b.WriteString("(deny file-read* (subpath " + q(filepath.Join(home, sub)) + "))\n")
-		}
+		b.WriteString("  (subpath " + q(filepath.Join(home, "Library")) + ")\n")
 	}
 	if home != "" {
 		for _, sub := range []string{".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config", ".netrc", ".npmrc", ".git-credentials"} {
