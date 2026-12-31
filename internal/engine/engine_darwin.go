@@ -38,6 +38,9 @@ type darwinSession struct {
 	scratch   string
 	volumes   []protocol.Volume
 
+	hostSnapshot map[string]hostEntry
+	lastUsed    time.Time
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	mu     sync.Mutex
@@ -74,12 +77,16 @@ func newPlatformEngine(opts Options) (Engine, error) {
 		return nil, NewError(protocol.CodeSetup, "create sessions directory: %v", err)
 	}
 	cleanStaleSessions(sessionsDir, 24)
-	return &darwinEngine{
+	e := &darwinEngine{
 		opts:        opts,
 		stateDir:    abs,
 		sessionsDir: sessionsDir,
 		sessions:    make(map[string]*darwinSession),
-	}, nil
+	}
+	if opts.IdleTTL > 0 {
+		go e.idleReaper(opts.IdleTTL)
+	}
+	return e, nil
 }
 
 func (e *darwinEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol.RunResult, error) {
@@ -179,12 +186,14 @@ func (e *darwinEngine) createSession(workspace string) (*darwinSession, error) {
 		return nil, NewError(protocol.CodeSetup, "create scratch directory: %v", err)
 	}
 	s := &darwinSession{
-		engine:    e,
-		id:        id,
-		workspace: workspace,
-		dir:       dir,
-		work:      work,
-		scratch:   scratch,
+		engine:       e,
+		id:           id,
+		workspace:    workspace,
+		dir:          dir,
+		work:         work,
+		scratch:      scratch,
+		hostSnapshot:  hostSnapshot(workspace),
+		lastUsed:     time.Now(),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.pool = newWarmPool(s.ctx, e.opts.WarmPoolSize, e.opts.WarmDelay, func(pctx context.Context, key string) (*warmWorker, error) {
@@ -194,6 +203,27 @@ func (e *darwinEngine) createSession(workspace string) (*darwinSession, error) {
 	e.sessions[id] = s
 	e.mu.Unlock()
 	return s, nil
+}
+
+func (e *darwinEngine) idleReaper(ttl time.Duration) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		now := time.Now()
+		e.mu.Lock()
+		var stale []*darwinSession
+		for _, s := range e.sessions {
+			s.mu.Lock()
+			if !s.closed && !s.lastUsed.IsZero() && now.Sub(s.lastUsed) > ttl {
+				stale = append(stale, s)
+			}
+			s.mu.Unlock()
+		}
+		e.mu.Unlock()
+		for _, s := range stale {
+			e.destroySession(s.id)
+		}
+	}
 }
 
 func (e *darwinEngine) getSession(id string) *darwinSession {
@@ -237,6 +267,7 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 	if s.closed {
 		return protocol.RunResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", s.id)
 	}
+	s.lastUsed = time.Now()
 	if err := validateCWD(s.workspace, p.CWD); err != nil {
 		return protocol.RunResult{}, err
 	}
@@ -514,6 +545,10 @@ func (e *darwinEngine) Commit(ctx context.Context, sandboxID string) (protocol.D
 	if s.closed {
 		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", sandboxID)
 	}
+	if hostChanged(s.workspace, s.hostSnapshot) {
+		return protocol.DiffResult{}, NewError(protocol.CodeConflict, "host workspace changed during sandbox; commit aborted")
+	}
+	s.lastUsed = time.Now()
 	changes, err := diffTrees(s.workspace, s.work)
 	if err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)

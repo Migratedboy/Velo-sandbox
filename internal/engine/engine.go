@@ -48,6 +48,8 @@ type Options struct {
 	WarmDelay       time.Duration
 	SecretsProvider SecretsProvider
 	SecretsFile     string
+	IdleTTL         time.Duration
+	AuditLog        string
 }
 
 func (o Options) withDefaults() Options {
@@ -65,6 +67,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.WarmDelay <= 0 {
 		o.WarmDelay = DefaultWarmDelay
+	}
+	if o.IdleTTL <= 0 {
+		o.IdleTTL = 30 * time.Minute
 	}
 	return o
 }
@@ -85,6 +90,12 @@ type Engine interface {
 	Commit(ctx context.Context, sandboxID string) (protocol.DiffResult, error)
 	Kill(ctx context.Context, sandboxID string) error
 	Close() error
+}
+
+// hostEntry records a host file's state for conflict detection.
+type hostEntry struct {
+	Size  int64
+	Mtime int64
 }
 
 // Error is an engine error with a stable wire code.
@@ -347,6 +358,44 @@ func cleanFileBasedBuildDirs(root string) {
 		time.Sleep(50 * time.Millisecond)
 		_ = found
 	}
+}
+
+// hostSnapshot records size+mtime for regular files in the workspace.
+func hostSnapshot(workspace string) map[string]hostEntry {
+	out := make(map[string]hostEntry)
+	_ = filepath.WalkDir(workspace, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(workspace, path)
+		if err != nil {
+			return nil
+		}
+		out[filepath.ToSlash(rel)] = hostEntry{Size: info.Size(), Mtime: info.ModTime().UnixNano()}
+		return nil
+	})
+	return out
+}
+
+// hostChanged reports whether the workspace differs from the stored snapshot.
+func hostChanged(workspace string, snap map[string]hostEntry) bool {
+	cur := hostSnapshot(workspace)
+	if len(cur) != len(snap) {
+		return true
+	}
+	for k, v := range snap {
+		if cur[k] != v {
+			return true
+		}
+	}
+	return false
 }
 
 func filterVolumeChanges(changes []rawChange, volumes []protocol.Volume) []rawChange {

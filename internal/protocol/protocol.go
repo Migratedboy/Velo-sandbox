@@ -26,6 +26,7 @@ const (
 	CodeInternal    = "INTERNAL"
 	CodeUnauth      = "UNAUTHORIZED"
 	CodeBadRequest  = "BAD_REQUEST"
+	CodeConflict    = "CONFLICT"
 )
 
 // Request is one framed IPC call. One connection carries exactly one request and one response.

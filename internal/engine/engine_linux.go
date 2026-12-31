@@ -52,6 +52,9 @@ type linuxSession struct {
 	merged    string
 	scratch   string
 
+	hostSnapshot map[string]hostEntry
+	lastUsed    time.Time
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	mu     sync.Mutex
@@ -100,6 +103,9 @@ func newPlatformEngine(opts Options) (Engine, error) {
 		nprocLimit:  hostTasks + opts.MaxProcesses*fallbackParallelSandboxes + fallbackHeadroom,
 		sensitive:   sensitiveHostPaths(),
 		sessions:    make(map[string]*linuxSession),
+	}
+	if opts.IdleTTL > 0 {
+		go e.idleReaper(opts.IdleTTL)
 	}
 	return e, nil
 }
@@ -188,14 +194,16 @@ func (e *linuxEngine) createSession(workspace string) (*linuxSession, error) {
 	id := newSessionID()
 	dir := filepath.Join(e.sessionsDir, id)
 	s := &linuxSession{
-		engine:    e,
-		id:        id,
-		workspace: workspace,
-		dir:       dir,
-		upper:     filepath.Join(dir, "upper"),
-		work:      filepath.Join(dir, "work"),
-		merged:    filepath.Join(dir, "merged"),
-		scratch:   filepath.Join(dir, "scratch"),
+		engine:       e,
+		id:           id,
+		workspace:    workspace,
+		dir:          dir,
+		upper:        filepath.Join(dir, "upper"),
+		work:         filepath.Join(dir, "work"),
+		merged:       filepath.Join(dir, "merged"),
+		scratch:      filepath.Join(dir, "scratch"),
+		hostSnapshot:  hostSnapshot(workspace),
+		lastUsed:     time.Now(),
 	}
 	for _, d := range []string{s.dir, s.upper, s.work, s.merged, s.scratch} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -211,6 +219,27 @@ func (e *linuxEngine) createSession(workspace string) (*linuxSession, error) {
 	e.sessions[id] = s
 	e.mu.Unlock()
 	return s, nil
+}
+
+func (e *linuxEngine) idleReaper(ttl time.Duration) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		now := time.Now()
+		e.mu.Lock()
+		var stale []*linuxSession
+		for _, s := range e.sessions {
+			s.mu.Lock()
+			if !s.closed && !s.lastUsed.IsZero() && now.Sub(s.lastUsed) > ttl {
+				stale = append(stale, s)
+			}
+			s.mu.Unlock()
+		}
+		e.mu.Unlock()
+		for _, s := range stale {
+			e.destroySession(s.id)
+		}
+	}
 }
 
 func (e *linuxEngine) getSession(id string) *linuxSession {
@@ -253,6 +282,7 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 	if s.closed {
 		return protocol.RunResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", s.id)
 	}
+	s.lastUsed = time.Now()
 	if err := validateCWD(s.workspace, p.CWD); err != nil {
 		return protocol.RunResult{}, err
 	}
@@ -442,6 +472,10 @@ func (e *linuxEngine) Commit(ctx context.Context, sandboxID string) (protocol.Di
 	if s.closed {
 		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", sandboxID)
 	}
+	if hostChanged(s.workspace, s.hostSnapshot) {
+		return protocol.DiffResult{}, NewError(protocol.CodeConflict, "host workspace changed during sandbox; commit aborted")
+	}
+	s.lastUsed = time.Now()
 	changes, err := diffUpper(s.workspace, s.upper)
 	if err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)

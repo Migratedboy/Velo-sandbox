@@ -77,6 +77,7 @@ func runServe(args []string) int {
 	maxProcesses := fs.Int("max-processes", engine.DefaultMaxProcesses, "process cap budget")
 	allowDegraded := fs.Bool("allow-degraded-fs", false, "allow path-mask fallback without Landlock")
 	secretsFile := fs.String("secrets-file", "", "JSON file of secret name/value pairs")
+	auditLog := fs.String("audit-log", "", "append JSON audit lines to this file")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -115,7 +116,7 @@ func runServe(args []string) int {
 	defer stop()
 
 	fmt.Fprintf(os.Stderr, "sandboxd %s listening on %s (%s/%s)\n", protocol.Version, *listen, runtime.GOOS, runtime.GOARCH)
-	srv := &daemon.Server{Engine: eng, Token: *token, Version: protocol.Version}
+	srv := &daemon.Server{Engine: eng, Token: *token, Version: protocol.Version, AuditLog: *auditLog}
 	if err := srv.Serve(ctx, ln); err != nil {
 		fmt.Fprintln(os.Stderr, "sandboxd:", err)
 		return 1

@@ -21,9 +21,24 @@ import (
 
 // Server dispatches protocol requests to an engine.
 type Server struct {
-	Engine  engine.Engine
-	Token   string
-	Version string
+	Engine   engine.Engine
+	Token    string
+	Version  string
+	AuditLog string
+}
+
+func (s *Server) audit(op, reqID string, ok bool, code string) {
+	if s.AuditLog == "" {
+		return
+	}
+	f, err := os.OpenFile(s.AuditLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	rec := map[string]any{"ts": time.Now().UTC().Format(time.RFC3339), "op": op, "reqId": reqID, "ok": ok, "code": code}
+	b, _ := json.Marshal(rec)
+	_, _ = f.Write(append(b, '\n'))
 }
 
 // Serve accepts connections until ctx is canceled or the listener fails.
@@ -59,6 +74,11 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 	resp := s.dispatch(ctx, &req)
+	code := ""
+	if resp.Error != nil {
+		code = resp.Error.Code
+	}
+	s.audit(req.Op, req.ReqID, resp.OK, code)
 	_ = conn.SetWriteDeadline(time.Now().Add(60 * time.Second))
 	_ = protocol.WriteMessage(conn, resp)
 }
@@ -134,6 +154,7 @@ func (s *Server) handleStream(ctx context.Context, conn net.Conn, req *protocol.
 	res, err := s.Engine.RunStream(ctx, p, onChunk)
 	if err != nil {
 		e := engine.AsError(err)
+		s.audit(protocol.OpRunStream, req.ReqID, false, e.Code)
 		_ = protocol.WriteMessage(conn, errorResponse(req.ReqID, e.Code, e.Message))
 		return
 	}
@@ -150,6 +171,7 @@ func (s *Server) handleStream(ctx context.Context, conn net.Conn, req *protocol.
 		"fileDiffs":  res.FileDiffs,
 	}
 	_ = protocol.WriteMessage(conn, protocol.Response{ReqID: req.ReqID, OK: true, Payload: mustMarshal(done)})
+	s.audit(protocol.OpRunStream, req.ReqID, true, "")
 }
 
 func mustMarshal(v any) json.RawMessage {
