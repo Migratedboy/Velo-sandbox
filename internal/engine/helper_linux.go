@@ -125,6 +125,18 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 	}
 	helperDebug("hostname ok")
 
+	// Bring up outbound networking (pasta + DHCP) before Landlock locks /etc.
+	f, _ := os.OpenFile("/tmp/helper-debug.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if f != nil {
+		fmt.Fprintf(f, "helper netallow=%v\n", cfg.NetworkAllow)
+		f.Close()
+	}
+	if len(cfg.NetworkAllow) > 0 {
+		if err := setupLinuxNetwork(cfg.NetworkAllow); err != nil {
+			helperDebug("network setup failed: %v", err)
+		}
+	}
+
 	// Filesystem allowlist: only runtime/system paths (read+exec), /dev, and
 	// the overlay workspace + scratch tmpfs (read+write). $HOME, other .env
 	// files, ~/.ssh, and ~/.aws are outside the allowlist.
@@ -164,12 +176,6 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 	}
 
 	helperDebug("landlock stage done (abi=%d)", abi)
-	if len(cfg.NetworkAllow) > 0 {
-		if err := setupLinuxNetwork(cfg.NetworkAllow); err != nil {
-			// Do not fail the sandbox; log and continue with whatever network exists.
-			helperDebug("network setup failed: %v", err)
-		}
-	}
 	if err := applyChildRlimits(cfg); err != nil {
 		return err
 	}

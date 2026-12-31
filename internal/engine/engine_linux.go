@@ -115,6 +115,11 @@ func newPlatformEngine(opts Options) (Engine, error) {
 }
 
 func (e *linuxEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol.RunResult, error) {
+	f, _ := os.OpenFile("/tmp/run-debug.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if f != nil {
+		fmt.Fprintf(f, "RUN called runtime=%s netallow=%v\n", p.Runtime, p.NetworkAllow)
+		f.Close()
+	}
 	if err := applyRunDefaults(&p); err != nil {
 		return protocol.RunResult{}, err
 	}
@@ -353,6 +358,11 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 }
 
 func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key string) (*warmWorker, error) {
+	f, _ := os.OpenFile("/tmp/spawn-debug.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if f != nil {
+		fmt.Fprintf(f, "SPAWN called key=%s\n", key)
+		f.Close()
+	}
 	var k linuxWarmKey
 	if err := json.Unmarshal([]byte(key), &k); err != nil {
 		return nil, NewError(protocol.CodeInternal, "decode warm key: %v", err)
@@ -449,11 +459,14 @@ func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key strin
 
 	// Linux egress filtering: bridge the child netns to the host with pasta and
 	// let the helper install nftables rules for the approved targets.
+	warnings = append(warnings, fmt.Sprintf("netallow len=%d", len(k.NetworkAllow)))
 	if len(k.NetworkAllow) > 0 {
+		warnings = append(warnings, "netallow entries: "+strings.Join(k.NetworkAllow, ","))
 		if pastaPath, perr := exec.LookPath("pasta"); perr == nil {
-			pastaCmd := exec.Command(pastaPath, "--netns", fmt.Sprintf("/proc/%d/ns/net", cmd.Process.Pid), "-q", "-f")
-			pastaCmd.Stdout = nil
-			pastaCmd.Stderr = nil
+			pastaCmd := exec.Command(pastaPath, "--userns", fmt.Sprintf("/proc/%d/ns/user", cmd.Process.Pid), "--netns", fmt.Sprintf("/proc/%d/ns/net", cmd.Process.Pid), "-i", "eth0", "-a", "10.0.2.100", "-n", "24", "-g", "10.0.2.2", "-D", "10.0.2.3", "-f")
+			lf, _ := os.OpenFile("/tmp/pasta.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+			pastaCmd.Stdout = lf
+			pastaCmd.Stderr = lf
 			if perr := pastaCmd.Start(); perr == nil {
 				origCleanup := w.cleanup
 				w.cleanup = func() {
