@@ -26,7 +26,6 @@ jobs:
       - name: Publish
         run: |
           cd sdk/typescript
-          npm version ${{ github.event.inputs.version }} --no-git-tag-version
           npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

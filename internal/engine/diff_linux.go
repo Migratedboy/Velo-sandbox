@@ -33,10 +33,13 @@ func isOverlayWhiteout(info os.FileInfo) bool {
 // diffUpper builds the effective work tree from the base tree plus the overlayfs
 // upper layer, then diffs it. It handles whiteouts (deleted entries), opaque
 // directories (lower entries hidden), symlinks, directories, and regular files.
-func diffUpper(base, upper string) ([]rawChange, error) {
-	baseTree, err := snapshotTree(base)
-	if err != nil {
-		return nil, err
+func diffUpper(base, upper string, baseTree map[string]treeEntry) ([]rawChange, error) {
+	if baseTree == nil {
+		bt, err := snapshotTree(base)
+		if err != nil {
+			return nil, err
+		}
+		baseTree = bt
 	}
 	work := make(map[string]treeEntry, len(baseTree))
 	for rel, entry := range baseTree {
@@ -82,11 +85,7 @@ func diffUpper(base, upper string) ([]rawChange, error) {
 			}
 			entries[relSlash] = treeEntry{Kind: kindSymlink, Target: target}
 		case mode.IsRegular():
-			hash, err := sha256File(p)
-			if err != nil {
-				return err
-			}
-			entries[relSlash] = treeEntry{Kind: kindFile, Mode: mode.Perm(), Hash: hash, Src: p}
+			entries[relSlash] = treeEntry{Kind: kindFile, Mode: mode.Perm(), Hash: "", Src: p, Size: info.Size(), Mtime: info.ModTime().UnixNano()}
 		}
 		return nil
 	})

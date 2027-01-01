@@ -29,6 +29,8 @@ type treeEntry struct {
 	Hash   string
 	Target string
 	Src    string
+	Size   int64
+	Mtime  int64
 }
 
 type rawChange struct {
@@ -85,11 +87,7 @@ func snapshotTree(root string) (map[string]treeEntry, error) {
 			}
 			entries[relSlash] = treeEntry{Kind: kindSymlink, Target: target}
 		case mode.IsRegular():
-			hash, err := sha256File(p)
-			if err != nil {
-				return err
-			}
-			entries[relSlash] = treeEntry{Kind: kindFile, Mode: mode.Perm(), Hash: hash, Src: p}
+			entries[relSlash] = treeEntry{Kind: kindFile, Mode: mode.Perm(), Hash: "", Src: p, Size: info.Size(), Mtime: info.ModTime().UnixNano()}
 		}
 		return nil
 	})
@@ -145,7 +143,22 @@ func diffSnapshots(base, work map[string]treeEntry) []rawChange {
 				out = append(out, rawChange{Path: rel, Change: "modified", Kind: kindSymlink, Target: we.Target})
 			}
 		default:
-			if be.Hash != we.Hash || be.Mode != we.Mode {
+			// Fast path: identical size, mtime, and mode means unchanged.
+			if be.Size == we.Size && be.Mtime == we.Mtime && be.Mode == we.Mode {
+				break
+			}
+			// Fall back to content hashing when metadata differs.
+			bh, wh := be.Hash, we.Hash
+			if bh == "" && be.Src != "" {
+				bh, _ = sha256File(be.Src)
+			}
+			if wh == "" && we.Src != "" {
+				wh, _ = sha256File(we.Src)
+			}
+			if bh != "" && wh != "" && bh == wh && be.Mode == we.Mode {
+				break
+			}
+			if be.Mode != we.Mode || bh != wh {
 				out = append(out, rawChange{Path: rel, Change: "modified", Kind: kindFile, Src: we.Src, Mode: we.Mode})
 			}
 		}
@@ -173,18 +186,17 @@ func diffSnapshots(base, work map[string]treeEntry) []rawChange {
 }
 
 // diffTrees compares two directory trees directly (used by the macOS backend and tests).
-func diffTrees(base, work string) ([]rawChange, error) {
-	baseTree, err := snapshotTree(base)
-	if err != nil {
-		return nil, err
+func diffTrees(base, work string, baseTree map[string]treeEntry) ([]rawChange, error) {
+	if baseTree == nil {
+		bt, err := snapshotTree(base)
+		if err != nil {
+			return nil, err
+		}
+		baseTree = bt
 	}
 	workTree, err := snapshotTree(work)
 	if err != nil {
 		return nil, err
-	}
-	for rel, entry := range baseTree {
-		entry.Src = ""
-		baseTree[rel] = entry
 	}
 	return diffSnapshots(baseTree, workTree), nil
 }

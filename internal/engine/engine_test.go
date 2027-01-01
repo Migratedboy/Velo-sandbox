@@ -174,7 +174,7 @@ func TestDiffTreesAndMaterializeDiffs(t *testing.T) {
 	write(work, "new.txt", "new-file")
 	write(work, "binary.bin", "\x00\x01\x02")
 
-	changes, err := diffTrees(base, work)
+	changes, err := diffTrees(base, work, nil)
 	if err != nil {
 		t.Fatalf("diffTrees: %v", err)
 	}

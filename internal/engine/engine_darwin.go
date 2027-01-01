@@ -40,6 +40,7 @@ type darwinSession struct {
 	volumes   []protocol.Volume
 
 	hostSnapshot map[string]hostEntry
+	baseTree     map[string]treeEntry
 	lastUsed     time.Time
 
 	ctx    context.Context
@@ -192,6 +193,11 @@ func (e *darwinEngine) createSession(workspace string) (*darwinSession, error) {
 		_ = forceRemoveAll(dir)
 		return nil, NewError(protocol.CodeSetup, "create scratch directory: %v", err)
 	}
+	baseTree, err := snapshotTree(workspace)
+	if err != nil {
+		_ = forceRemoveAll(dir)
+		return nil, NewError(protocol.CodeIO, "snapshot workspace: %v", err)
+	}
 	s := &darwinSession{
 		engine:       e,
 		id:           id,
@@ -200,6 +206,7 @@ func (e *darwinEngine) createSession(workspace string) (*darwinSession, error) {
 		work:         work,
 		scratch:      scratch,
 		hostSnapshot: hostSnapshot(workspace),
+		baseTree:     baseTree,
 		lastUsed:     time.Now(),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -321,7 +328,7 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 		return protocol.RunResult{}, outcome.err
 	}
 
-	changes, err := diffTrees(s.workspace, s.work)
+	changes, err := diffTrees(s.workspace, s.work, s.baseTree)
 	if err != nil {
 		return protocol.RunResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
@@ -540,7 +547,7 @@ func (e *darwinEngine) Diff(ctx context.Context, sandboxID string) (protocol.Dif
 	if s.closed {
 		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", sandboxID)
 	}
-	changes, err := diffTrees(s.workspace, s.work)
+	changes, err := diffTrees(s.workspace, s.work, s.baseTree)
 	if err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
@@ -565,7 +572,7 @@ func (e *darwinEngine) Commit(ctx context.Context, sandboxID string) (protocol.D
 		return protocol.DiffResult{}, NewError(protocol.CodeConflict, "host workspace changed during sandbox; commit aborted")
 	}
 	s.lastUsed = time.Now()
-	changes, err := diffTrees(s.workspace, s.work)
+	changes, err := diffTrees(s.workspace, s.work, s.baseTree)
 	if err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}

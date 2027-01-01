@@ -56,6 +56,7 @@ type linuxSession struct {
 
 	volumes      []protocol.Volume
 	hostSnapshot map[string]hostEntry
+	baseTree     map[string]treeEntry
 	lastUsed     time.Time
 
 	proxySock  string
@@ -207,6 +208,10 @@ func (e *linuxEngine) RunStream(ctx context.Context, p protocol.RunPayload, onCh
 func (e *linuxEngine) createSession(workspace string) (*linuxSession, error) {
 	id := newSessionID()
 	dir := filepath.Join(e.sessionsDir, id)
+	baseTree, err := snapshotTree(workspace)
+	if err != nil {
+		return nil, NewError(protocol.CodeIO, "snapshot workspace: %v", err)
+	}
 	s := &linuxSession{
 		engine:       e,
 		id:           id,
@@ -217,6 +222,7 @@ func (e *linuxEngine) createSession(workspace string) (*linuxSession, error) {
 		merged:       filepath.Join(dir, "merged"),
 		scratch:      filepath.Join(dir, "scratch"),
 		hostSnapshot: hostSnapshot(workspace),
+		baseTree:     baseTree,
 		lastUsed:     time.Now(),
 	}
 	for _, d := range []string{s.dir, s.upper, s.work, s.merged, s.scratch} {
@@ -367,7 +373,7 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 		return protocol.RunResult{}, outcome.err
 	}
 
-	changes, err := diffUpper(s.workspace, s.upper)
+	changes, err := diffUpper(s.workspace, s.upper, s.baseTree)
 	if err != nil {
 		return protocol.RunResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
@@ -533,7 +539,7 @@ func (e *linuxEngine) Diff(ctx context.Context, sandboxID string) (protocol.Diff
 	if s.closed {
 		return protocol.DiffResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", sandboxID)
 	}
-	changes, err := diffUpper(s.workspace, s.upper)
+	changes, err := diffUpper(s.workspace, s.upper, s.baseTree)
 	if err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
@@ -558,7 +564,7 @@ func (e *linuxEngine) Commit(ctx context.Context, sandboxID string) (protocol.Di
 		return protocol.DiffResult{}, NewError(protocol.CodeConflict, "host workspace changed during sandbox; commit aborted")
 	}
 	s.lastUsed = time.Now()
-	changes, err := diffUpper(s.workspace, s.upper)
+	changes, err := diffUpper(s.workspace, s.upper, s.baseTree)
 	if err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
