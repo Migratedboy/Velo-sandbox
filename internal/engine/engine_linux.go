@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"sandboxengine/internal/protocol"
+	"sandboxengine/internal/proxy"
 )
 
 // Without delegated cgroup v2, RLIMIT_NPROC counts every task owned by the
@@ -53,8 +54,13 @@ type linuxSession struct {
 	merged    string
 	scratch   string
 
+	volumes      []protocol.Volume
 	hostSnapshot map[string]hostEntry
-	lastUsed    time.Time
+	lastUsed     time.Time
+
+	proxySock  string
+	proxyAllow string
+	proxySrv   *proxy.Server
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -64,13 +70,13 @@ type linuxSession struct {
 }
 
 type linuxWarmKey struct {
-	Runtime   string            `json:"r"`
-	CWD       string            `json:"c"`
-	TimeoutMs int               `json:"t"`
-	MemoryMiB int               `json:"m"`
-	CPUCores  float64           `json:"cpu"`
-	Env       map[string]string `json:"env,omitempty"`
-	Secrets   []string          `json:"sec,omitempty"`
+	Runtime      string            `json:"r"`
+	CWD          string            `json:"c"`
+	TimeoutMs    int               `json:"t"`
+	MemoryMiB    int               `json:"m"`
+	CPUCores     float64           `json:"cpu"`
+	Env          map[string]string `json:"env,omitempty"`
+	Secrets      []string          `json:"sec,omitempty"`
 	Volumes      []protocol.Volume `json:"vol,omitempty"`
 	NetworkAllow []string          `json:"net,omitempty"`
 }
@@ -118,12 +124,6 @@ func (e *linuxEngine) Run(ctx context.Context, p protocol.RunPayload) (protocol.
 	if err := applyRunDefaults(&p); err != nil {
 		return protocol.RunResult{}, err
 	}
-	// Publish the current allow list for the filtering proxy.
-	if len(p.NetworkAllow) > 0 {
-		_ = os.WriteFile("/tmp/sandbox-allow.txt", []byte(strings.Join(p.NetworkAllow, "\n")+"\n"), 0o644)
-	} else {
-		_ = os.WriteFile("/tmp/sandbox-allow.txt", []byte(""), 0o644)
-	}
 	rt, err := resolveRuntime(p.Runtime)
 	if err != nil {
 		return protocol.RunResult{}, err
@@ -164,12 +164,6 @@ func (e *linuxEngine) RunStream(ctx context.Context, p protocol.RunPayload, onCh
 	if err := applyRunDefaults(&p); err != nil {
 		return protocol.RunResult{}, err
 	}
-	// Publish the current allow list for the filtering proxy.
-	if len(p.NetworkAllow) > 0 {
-		_ = os.WriteFile("/tmp/sandbox-allow.txt", []byte(strings.Join(p.NetworkAllow, "\n")+"\n"), 0o644)
-	} else {
-		_ = os.WriteFile("/tmp/sandbox-allow.txt", []byte(""), 0o644)
-	}
 	rt, err := resolveRuntime(p.Runtime)
 	if err != nil {
 		return protocol.RunResult{}, err
@@ -198,6 +192,10 @@ func (e *linuxEngine) RunStream(ctx context.Context, p protocol.RunPayload, onCh
 		}
 	}
 
+	// Publish the session ID early so a client can cancel an in-flight run.
+	if onChunk != nil {
+		onChunk("started", s.id)
+	}
 	key := linuxWarmKey{Runtime: rt.Name, CWD: p.CWD, TimeoutMs: p.TimeoutMs, MemoryMiB: p.MaxMemoryMiB, CPUCores: p.MaxCPUCores, Env: p.Env, Secrets: p.Secrets, Volumes: p.Volumes, NetworkAllow: p.NetworkAllow}
 	res, err := s.run(ctx, p, rt, key.String(), onChunk)
 	if err != nil && isNew {
@@ -218,7 +216,7 @@ func (e *linuxEngine) createSession(workspace string) (*linuxSession, error) {
 		work:         filepath.Join(dir, "work"),
 		merged:       filepath.Join(dir, "merged"),
 		scratch:      filepath.Join(dir, "scratch"),
-		hostSnapshot:  hostSnapshot(workspace),
+		hostSnapshot: hostSnapshot(workspace),
 		lastUsed:     time.Now(),
 	}
 	for _, d := range []string{s.dir, s.upper, s.work, s.merged, s.scratch} {
@@ -227,6 +225,18 @@ func (e *linuxEngine) createSession(workspace string) (*linuxSession, error) {
 			return nil, NewError(protocol.CodeSetup, "create sandbox directory: %v", err)
 		}
 	}
+	s.proxySock = filepath.Join(dir, "proxy.sock")
+	s.proxyAllow = filepath.Join(dir, "proxy-allow.txt")
+	if err := os.WriteFile(s.proxyAllow, nil, 0o600); err != nil {
+		_ = forceRemoveAll(dir)
+		return nil, NewError(protocol.CodeSetup, "create proxy allow file: %v", err)
+	}
+	srv, err := proxy.Start(s.proxySock, s.proxyAllow)
+	if err != nil {
+		_ = forceRemoveAll(dir)
+		return nil, NewError(protocol.CodeSetup, "start egress proxy: %v", err)
+	}
+	s.proxySrv = srv
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.pool = newWarmPool(s.ctx, e.opts.WarmPoolSize, e.opts.WarmDelay, func(pctx context.Context, key string) (*warmWorker, error) {
 		return e.spawnLinux(pctx, s, key)
@@ -294,6 +304,9 @@ func (s *linuxSession) shutdownLocked() {
 	s.closed = true
 	s.cancel()
 	s.pool.Close()
+	if s.proxySrv != nil {
+		_ = s.proxySrv.Close()
+	}
 	_ = forceRemoveAll(s.dir)
 }
 
@@ -304,9 +317,18 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 		return protocol.RunResult{}, NewError(protocol.CodeNotFound, "sandbox %q is not active", s.id)
 	}
 	s.lastUsed = time.Now()
+	// Publish the per-session allow list for the filtering proxy.
+	allowData := ""
+	if len(p.NetworkAllow) > 0 {
+		allowData = strings.Join(p.NetworkAllow, "\n") + "\n"
+	}
+	if err := writeFileAtomic(s.proxyAllow, []byte(allowData)); err != nil {
+		return protocol.RunResult{}, NewError(protocol.CodeIO, "write proxy allow list: %v", err)
+	}
 	if err := validateCWD(s.workspace, p.CWD); err != nil {
 		return protocol.RunResult{}, err
 	}
+	s.volumes = mergeVolumes(s.volumes, p.Volumes)
 
 	started := time.Now()
 	var w *warmWorker
@@ -329,7 +351,11 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 		}
 	}
 	warnings := append([]string(nil), w.warnings...)
-	outcome := runWarmWorker(ctx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond, onChunk)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	stopAfter := context.AfterFunc(s.ctx, cancelRun)
+	outcome := runWarmWorker(runCtx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond, onChunk)
+	stopAfter()
+	cancelRun()
 	// Redact secret values from output.
 	redactSecretsInOutcome(&outcome, p.Secrets, s.engine.opts.SecretsProvider, s.engine.opts.SecretsFile)
 	elapsed := time.Since(started)
@@ -345,6 +371,7 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 	if err != nil {
 		return protocol.RunResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
+	changes = filterVolumeChanges(changes, s.volumes)
 	diffs := materializeDiffs(changes)
 	if !rt.FileBased {
 		s.pool.Replenish(key)
@@ -376,6 +403,10 @@ func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key strin
 	if err := validateCWD(s.workspace, k.CWD); err != nil {
 		return nil, err
 	}
+	env := runtimeEnv(rt, s.merged, s.scratch)
+	env = mergeRuntimeEnv(env, resolveSecretEnv(k.Secrets, e.opts.SecretsProvider, e.opts.SecretsFile))
+	env = mergeRuntimeEnv(env, k.Env)
+	env = mergeRuntimeEnv(env, proxyEnv(k.NetworkAllow))
 
 	cfg := linuxChildConfig{
 		Workspace:       s.workspace,
@@ -387,11 +418,12 @@ func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key strin
 		Exe:             rt.Real,
 		ExeName:         filepath.Base(rt.Real),
 		Args:            rt.Args,
-		Env:             mergeRuntimeEnv(mergeRuntimeEnv(runtimeEnv(rt, s.merged, s.scratch), resolveSecretEnv(k.Secrets, e.opts.SecretsProvider, e.opts.SecretsFile)), k.Env),
+		Env:             env,
 		RuntimeRoot:     rt.Prefix,
 		SensitivePaths:  e.sensitive,
 		Volumes:         k.Volumes,
 		NetworkAllow:    k.NetworkAllow,
+		ProxySocket:     s.proxySock,
 		MemoryMiB:       k.MemoryMiB,
 		CPUCores:        k.CPUCores,
 		TimeoutMs:       k.TimeoutMs,
@@ -399,7 +431,6 @@ func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key strin
 		AllowDegradedFS: e.opts.AllowDegradedFS,
 		ForceDegradedFS: os.Getenv("SANDBOX_ENGINE_FORCE_DEGRADED_FS") == "1",
 	}
-	cfg.Env = append(cfg.Env, "HTTP_PROXY=http://127.0.0.1:8118", "HTTPS_PROXY=http://127.0.0.1:8118", "ALL_PROXY=http://127.0.0.1:8118", "NO_PROXY=localhost,127.0.0.1")
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, NewError(protocol.CodeInternal, "encode helper config: %v", err)
@@ -459,31 +490,34 @@ func (e *linuxEngine) spawnLinux(ctx context.Context, s *linuxSession, key strin
 	if err != nil {
 		return nil, NewError(protocol.CodeSetup, "start sandbox helper: %v", err)
 	}
-
-	// Linux egress filtering: bridge the child netns to the host with pasta and
-	// let the helper install nftables rules for the approved targets.
-	warnings = append(warnings, fmt.Sprintf("netallow len=%d", len(k.NetworkAllow)))
-	if len(k.NetworkAllow) > 0 {
-		warnings = append(warnings, "netallow entries: "+strings.Join(k.NetworkAllow, ","))
-		if pastaPath, perr := exec.LookPath("pasta"); perr == nil {
-			pastaCmd := exec.Command(pastaPath, "--userns", fmt.Sprintf("/proc/%d/ns/user", cmd.Process.Pid), "--netns", fmt.Sprintf("/proc/%d/ns/net", cmd.Process.Pid), "-i", "eth0", "-a", "10.0.2.100", "-n", "24", "-g", "10.0.2.2", "-D", "10.0.2.3", "-f")
-			if perr := pastaCmd.Start(); perr == nil {
-				origCleanup := w.cleanup
-				w.cleanup = func() {
-					if pastaCmd.Process != nil {
-						_ = pastaCmd.Process.Kill()
-					}
-					_ = pastaCmd.Wait()
-					origCleanup()
-				}
-			} else {
-				warnings = append(warnings, "pasta failed to start: "+perr.Error())
-			}
-		} else {
-			warnings = append(warnings, "pasta not found; networkAllow ignored on Linux")
-		}
-	}
 	return w, nil
+}
+
+// proxyEnv returns the proxy environment for networkAllow runs. It is merged
+// like user env, so these values replace any proxy variables the caller set.
+func proxyEnv(allow []string) map[string]string {
+	if len(allow) == 0 {
+		return nil
+	}
+	addr := "http://" + proxy.BridgeAddr
+	return map[string]string{
+		"HTTP_PROXY": addr, "HTTPS_PROXY": addr, "ALL_PROXY": addr, "NO_PROXY": "localhost,127.0.0.1",
+		"http_proxy": addr, "https_proxy": addr, "all_proxy": addr, "no_proxy": "localhost,127.0.0.1",
+	}
+}
+
+// writeFileAtomic replaces path in one rename so the proxy never reads a
+// partially written allow list.
+func writeFileAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func (e *linuxEngine) Diff(ctx context.Context, sandboxID string) (protocol.DiffResult, error) {
@@ -503,6 +537,7 @@ func (e *linuxEngine) Diff(ctx context.Context, sandboxID string) (protocol.Diff
 	if err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
+	changes = filterVolumeChanges(changes, s.volumes)
 	return protocol.DiffResult{SandboxID: s.id, Files: materializeDiffs(changes)}, nil
 }
 
@@ -527,6 +562,7 @@ func (e *linuxEngine) Commit(ctx context.Context, sandboxID string) (protocol.Di
 	if err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "compute file diff: %v", err)
 	}
+	changes = filterVolumeChanges(changes, s.volumes)
 	files := materializeDiffs(changes)
 	if err := commitChanges(s.workspace, changes); err != nil {
 		return protocol.DiffResult{}, NewError(protocol.CodeIO, "commit changes: %v", err)
@@ -541,6 +577,8 @@ func (e *linuxEngine) Kill(ctx context.Context, sandboxID string) error {
 	if s == nil {
 		return nil
 	}
+	// Cancel before locking so an active run aborts its worker instead of holding s.mu.
+	s.cancel()
 	s.mu.Lock()
 	s.shutdownLocked()
 	s.mu.Unlock()

@@ -84,7 +84,7 @@ func addLandlockRule(rulesetFD int, path string, access uint64, required bool) e
 
 // applyLandlock allows read/execute on runtime and system paths, and read/write
 // on the overlay workspace and scratch tmpfs. Everything else is denied.
-func applyLandlock(roDirs, rwDirs []string, devDir string) error {
+func applyLandlock(roDirs, rwDirs, execDirs, sockFiles []string, devDir string) error {
 	abi, err := landlockABI()
 	if err != nil {
 		return err
@@ -117,11 +117,29 @@ func applyLandlock(roDirs, rwDirs []string, devDir string) error {
 
 	roAccess := uint64(llFSExecute | llFSReadFile | llFSReadDir)
 	devAccess := uint64(llFSReadFile | llFSWriteFile | llFSReadDir)
+	execAccess := uint64(llFSExecute)
+	sockAccess := uint64(llFSExecute | llFSReadFile | llFSWriteFile)
 	for _, dir := range roDirs {
 		if dir == "" {
 			continue
 		}
 		if err := addLandlockRule(rulesetFD, dir, roAccess, false); err != nil {
+			return err
+		}
+	}
+	for _, dir := range execDirs {
+		if dir == "" {
+			continue
+		}
+		if err := addLandlockRule(rulesetFD, dir, execAccess, false); err != nil {
+			return err
+		}
+	}
+	for _, f := range sockFiles {
+		if f == "" {
+			continue
+		}
+		if err := addLandlockRule(rulesetFD, f, sockAccess, true); err != nil {
 			return err
 		}
 	}

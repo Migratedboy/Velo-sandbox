@@ -39,7 +39,7 @@ func resolveRuntime(name string) (Runtime, error) {
 		"rust":   {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; trap 'rm -rf "$d"' EXIT HUP INT TERM; rustc "$f" -o "$d/out" && "$d/out"`},
 		"rustc":  {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; trap 'rm -rf "$d"' EXIT HUP INT TERM; rustc "$f" -o "$d/out" && "$d/out"`},
 		"rs":     {"rustc", "rs", `f="$TMPDIR/main.rs"; cat > "$f" || exit 1; d="$PWD/.sb-rs"; mkdir -p "$d"; trap 'rm -rf "$d"' EXIT HUP INT TERM; rustc "$f" -o "$d/out" && "$d/out"`},
-		"java":    {"java", "java", `f="$TMPDIR/Main.java"; cat > "$f" || exit 1; java "$f"`},
+		"java":   {"java", "java", `f="$TMPDIR/Main.java"; cat > "$f" || exit 1; java "$f"`},
 	}
 	if fb, ok := fileBased[key]; ok {
 		compilerPath, err := exec.LookPath(fb.compiler)
@@ -122,17 +122,26 @@ func resolveRuntime(name string) (Runtime, error) {
 	return Runtime{Name: alias, Exe: real, Real: real, Args: args, Dir: dir, Prefix: prefix}, nil
 }
 
+// builtinRuntimeNames is the stable order reported by PING.runtimes.
+var builtinRuntimeNames = []string{"node", "python", "bash", "ruby", "php", "go", "rust", "java"}
+
+// RuntimeAvailability resolves each built-in runtime and reports availability.
+func RuntimeAvailability() []protocol.RuntimeInfo {
+	out := make([]protocol.RuntimeInfo, 0, len(builtinRuntimeNames))
+	for _, name := range builtinRuntimeNames {
+		_, err := resolveRuntime(name)
+		out = append(out, protocol.RuntimeInfo{Name: name, Available: err == nil})
+	}
+	return out
+}
+
 // mergeRuntimeEnv appends user-supplied env vars (KEY=VALUE) on top of the clean base env.
 func mergeRuntimeEnv(base []string, extra map[string]string) []string {
 	out := append([]string(nil), base...)
 	if len(extra) == 0 {
 		return out
 	}
-	// Remove any base entries that the user overrides.
-	overridden := make(map[string]bool, len(extra))
-	for k := range extra {
-		overridden[k+"="] = true
-	}
+	// Remove any base entries that the extra map overrides.
 	filtered := out[:0]
 	for _, e := range out {
 		keep := true

@@ -113,17 +113,19 @@ print("secret_inside_workspace", open(".env").read().strip())
   await sb.kill();
 }
 
-// 4. mount syscall is blocked; the runtime is PID 1 in its PID namespace.
+// 4. mount syscall is blocked; the runtime runs under the PID 1 helper in its PID namespace.
 {
   const sb = new Sandbox({ ...base, runtime: "bash" });
   const r = await sb.run(
-    `mount -t tmpfs tmpfs /mnt 2>&1; echo "mount_rc=$?"; cat /proc/1/cmdline | tr '\\0' ' '; echo; echo "pid=$$"`,
+    `mount -t tmpfs tmpfs /mnt 2>&1; echo "mount_rc=$?"; printf 'pid1='; cat /proc/1/cmdline; echo; echo "pid=$$"`,
     { timeoutMs: 5000 },
   );
   assert.equal(r.exitCode, 0);
   log("mount + pid1", { stdout: r.stdout.trim().split("\n") });
   assert.match(r.stdout, /mount_rc=[1-9]/);
-  assert.match(r.stdout, /pid=1/);
+  assert.match(r.stdout, /pid1=[^\n]*__sandbox-child/);
+  const pidMatch = /pid=(\d+)/.exec(r.stdout);
+  assert.ok(pidMatch && Number(pidMatch[1]) > 1, "runtime should be a child of the PID 1 helper");
   await sb.kill();
 }
 

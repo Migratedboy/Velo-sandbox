@@ -2,16 +2,17 @@
 import { readFile } from "node:fs/promises";
 import process from "node:process";
 import { callDaemon, resolveEndpoint } from "./client.js";
+import { mcpCommand } from "./cli/mcp.js";
 import { SandboxError } from "./errors.js";
 import { Sandbox } from "./sandbox.js";
-
-const VERSION = "0.1.0";
+import { VERSION } from "./version.js";
 
 const HELP = `sb - client for the local sandbox-engine daemon
 
 Usage:
   sb run [options] [code...]
   sb ping [--endpoint URL] [--token TOKEN] [--socket PATH]
+  sb mcp [options]
   sb help
 
 Run options:
@@ -36,6 +37,7 @@ Examples:
   sb run -w . -r bash --commit "printf 'x\\n' > out.txt"
   echo "print(6 * 7)" | sb run -w . -r python
   sb ping --endpoint tcp://127.0.0.1:7522 --token testtoken
+  sb mcp --root /abs/projects --auto-start   (run sandbox-mcp --help for MCP options)
 `;
 
 class CliError extends Error {}
@@ -290,6 +292,7 @@ async function dispatch(argv: string[]): Promise<number> {
     return 0;
   }
   if (first === "ping") return await pingCommand(argv.slice(1));
+  if (first === "mcp") return await mcpCommand(argv.slice(1));
   const rest = first === "run" ? argv.slice(1) : argv;
   return await runCommand(rest);
 }

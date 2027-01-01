@@ -120,6 +120,26 @@ func mustPayload(t *testing.T, raw json.RawMessage, v any) {
 	}
 }
 
+func TestPingIncludesRuntimeAvailability(t *testing.T) {
+	srv := &Server{Engine: &fakeEngine{}, Version: "test-version"}
+	addr, _ := startTestServer(t, srv)
+	pong := call(t, addr, protocol.Request{ReqID: "p-runtimes", Op: protocol.OpPing})
+	if !pong.OK {
+		t.Fatalf("PING response = %+v", pong)
+	}
+	var ping protocol.PingResult
+	mustPayload(t, pong.Payload, &ping)
+	want := engine.RuntimeAvailability()
+	if len(ping.Runtimes) != len(want) {
+		t.Fatalf("ping runtimes = %+v, want %+v", ping.Runtimes, want)
+	}
+	for i := range want {
+		if ping.Runtimes[i] != want[i] {
+			t.Errorf("ping runtimes[%d] = %+v, want %+v", i, ping.Runtimes[i], want[i])
+		}
+	}
+}
+
 func TestDispatchAllOps(t *testing.T) {
 	fake := &fakeEngine{
 		runResult: protocol.RunResult{

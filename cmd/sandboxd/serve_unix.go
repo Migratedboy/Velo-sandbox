@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"sandboxengine/internal/daemon"
-	"sandboxengine/internal/proxy"
 	"sandboxengine/internal/engine"
 	"sandboxengine/internal/protocol"
 )
@@ -121,9 +120,6 @@ func runServe(args []string) int {
 
 	fmt.Fprintf(os.Stderr, "sandboxd %s listening on %s (%s/%s)\n", protocol.Version, *listen, runtime.GOOS, runtime.GOARCH)
 	srv := &daemon.Server{Engine: eng, Token: *token, Version: protocol.Version, AuditLog: *auditLog}
-	// Start filtering HTTP CONNECT proxy on a Unix socket.
-	proxySock := "/tmp/sandbox-proxy.sock"
-	go func() { _ = proxy.Serve(proxySock) }()
 	if err := srv.Serve(ctx, ln); err != nil {
 		fmt.Fprintln(os.Stderr, "sandboxd:", err)
 		return 1

@@ -398,6 +398,26 @@ func hostChanged(workspace string, snap map[string]hostEntry) bool {
 	return false
 }
 
+// mergeVolumes adds volume entries that are not already known by sandboxPath.
+// Sessions keep volumes from earlier runs so mountpoint artifacts stay out of
+// later diffs and commits.
+func mergeVolumes(existing, add []protocol.Volume) []protocol.Volume {
+	out := append([]protocol.Volume(nil), existing...)
+	for _, v := range add {
+		found := false
+		for _, e := range out {
+			if e.SandboxPath == v.SandboxPath {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func filterVolumeChanges(changes []rawChange, volumes []protocol.Volume) []rawChange {
 	if len(volumes) == 0 {
 		return changes

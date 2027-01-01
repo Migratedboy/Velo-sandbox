@@ -100,6 +100,30 @@ def normalize_workspace(workspace: str, style: str = "auto", *, platform: Option
     return windows_path_to_wsl(absolute)
 
 
+def map_host_path(host_path: str, style: str = "auto", *, platform: Optional[str] = None) -> str:
+    """Map a volume host path the same way as the workspace path."""
+    if style == "posix":
+        return host_path
+    plat = platform if platform is not None else sys.platform
+    if plat != "win32":
+        return host_path
+    if style == "auto" and host_path.startswith("/"):
+        return host_path
+    absolute = host_path if ntpath.isabs(host_path) else os.path.abspath(host_path)
+    return windows_path_to_wsl(absolute)
+
+
+def _map_volumes(volumes: list[dict[str, Any]], style: str) -> list[dict[str, Any]]:
+    mapped: list[dict[str, Any]] = []
+    for volume in volumes:
+        item = dict(volume)
+        host_path = item.get("hostPath")
+        if isinstance(host_path, str):
+            item["hostPath"] = map_host_path(host_path, style)
+        mapped.append(item)
+    return mapped
+
+
 def _recv_exact(sock: socket.socket, length: int) -> bytes:
     data = bytearray()
     while len(data) < length:
@@ -206,6 +230,7 @@ class Sandbox:
         path_style: str = "auto",
     ) -> None:
         self._workspace = normalize_workspace(workspace, path_style)
+        self._path_style = path_style
         self._runtime = runtime
         self._cwd = cwd
         self._timeout_ms = timeout_ms
@@ -267,7 +292,7 @@ class Sandbox:
         if merged_env:
             payload["env"] = merged_env
         if volumes:
-            payload["volumes"] = volumes
+            payload["volumes"] = _map_volumes(volumes, self._path_style)
         if secrets:
             payload["secrets"] = secrets
         if network_allow:
@@ -323,7 +348,7 @@ class Sandbox:
         if merged_env:
             payload["env"] = merged_env
         if volumes:
-            payload["volumes"] = volumes
+            payload["volumes"] = _map_volumes(volumes, self._path_style)
         if secrets:
             payload["secrets"] = secrets
         if network_allow:
@@ -337,8 +362,15 @@ class Sandbox:
         if self._token:
             request["token"] = self._token
         body = json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if len(body) > MAX_FRAME_BYTES:
+            raise SandboxError(
+                "INVALID_REQUEST",
+                f"request of {len(body)} bytes exceeds frame limit {MAX_FRAME_BYTES}",
+                req_id,
+            )
         frame = _struct.pack(">I", len(body)) + body
-        timeout_s = max(0.001, (effective_timeout or 5000) / 1000.0 + 5)
+        request_timeout_ms = self._request_timeout(max(10_000, (effective_timeout or 5000) + 5000))
+        timeout_s = max(0.001, request_timeout_ms / 1000.0)
         sock: Optional[socket.socket] = None
         result: dict[str, Any] = {}
         stdout_parts: list[str] = []
@@ -371,7 +403,14 @@ class Sandbox:
                     buf.extend(chunk)
                 raw = bytes(buf[4:4 + length])
                 del buf[:4 + length]
-                response = json.loads(raw.decode("utf-8"))
+                try:
+                    response = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise SandboxError("IO_ERROR", f"invalid response JSON: {exc}", req_id) from exc
+                if not isinstance(response, dict):
+                    raise SandboxError("IO_ERROR", "daemon response is not a JSON object", req_id)
+                if response.get("reqId") != req_id:
+                    raise SandboxError("IO_ERROR", "daemon response reqId does not match request", req_id)
                 if not response.get("ok"):
                     err = response.get("error") if isinstance(response.get("error"), dict) else {}
                     raise SandboxError(str(err.get("code") or "INTERNAL"), str(err.get("message") or "unknown"), req_id)
@@ -404,7 +443,9 @@ class Sandbox:
                     sock.close()
                 except OSError:
                     pass
-        self._sandbox_id = result.get("sandboxId")
+        if not result or not isinstance(result.get("sandboxId"), str) or not result["sandboxId"]:
+            raise SandboxError("IO_ERROR", "stream ended without a done frame", req_id)
+        self._sandbox_id = result["sandboxId"]
         return RunResult.from_wire({
             "sandboxId": result.get("sandboxId"),
             "stdout": "".join(stdout_parts),

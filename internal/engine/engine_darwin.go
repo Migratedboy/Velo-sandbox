@@ -40,7 +40,7 @@ type darwinSession struct {
 	volumes   []protocol.Volume
 
 	hostSnapshot map[string]hostEntry
-	lastUsed    time.Time
+	lastUsed     time.Time
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -164,6 +164,10 @@ func (e *darwinEngine) RunStream(ctx context.Context, p protocol.RunPayload, onC
 		}
 	}
 
+	// Publish the session ID early so a client can cancel an in-flight run.
+	if onChunk != nil {
+		onChunk("started", s.id)
+	}
 	key := darwinWarmKey{Runtime: rt.Name, CWD: p.CWD, Env: p.Env, Secrets: p.Secrets, Volumes: p.Volumes, NetworkAllow: p.NetworkAllow}
 	res, err := s.run(ctx, p, key.String(), onChunk)
 	if err != nil && isNew {
@@ -195,7 +199,7 @@ func (e *darwinEngine) createSession(workspace string) (*darwinSession, error) {
 		dir:          dir,
 		work:         work,
 		scratch:      scratch,
-		hostSnapshot:  hostSnapshot(workspace),
+		hostSnapshot: hostSnapshot(workspace),
 		lastUsed:     time.Now(),
 	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -301,8 +305,12 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 		}
 	}
 	warnings := append([]string(nil), w.warnings...)
-	outcome := runWarmWorker(ctx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond, onChunk)
-	s.volumes = p.Volumes
+	runCtx, cancelRun := context.WithCancel(ctx)
+	stopAfter := context.AfterFunc(s.ctx, cancelRun)
+	outcome := runWarmWorker(runCtx, w, p.Code, time.Duration(p.TimeoutMs)*time.Millisecond, onChunk)
+	stopAfter()
+	cancelRun()
+	s.volumes = mergeVolumes(s.volumes, p.Volumes)
 	redactSecretsInOutcome(&outcome, p.Secrets, s.engine.opts.SecretsProvider, s.engine.opts.SecretsFile)
 	elapsed := time.Since(started)
 	if rt.FileBased {
@@ -576,6 +584,8 @@ func (e *darwinEngine) Kill(ctx context.Context, sandboxID string) error {
 	if s == nil {
 		return nil
 	}
+	// Cancel before locking so an active run aborts its worker instead of holding s.mu.
+	s.cancel()
 	s.mu.Lock()
 	s.shutdownLocked()
 	s.mu.Unlock()

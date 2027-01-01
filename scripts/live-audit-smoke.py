@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sdk", "python"
 from sandbox_engine import Sandbox, SandboxError
 
 endpoint = os.environ.get("SB_ENDPOINT", "tcp://127.0.0.1:7522")
+token = os.environ.get("SB_TOKEN", "testtoken")
 ws = "/tmp/sb-audit-ws"
 os.makedirs(ws, exist_ok=True)
 with open(os.path.join(ws, "a.txt"), "w") as f:
@@ -15,7 +16,7 @@ if os.path.exists(audit):
     os.remove(audit)
 
 # conflict path
-sb = Sandbox(workspace=ws, runtime="bash", endpoint=endpoint, timeout_ms=10000)
+sb = Sandbox(workspace=ws, runtime="bash", endpoint=endpoint, token=token, timeout_ms=10000)
 sb.run("echo hi")
 with open(os.path.join(ws, "a.txt"), "w") as f:
     f.write("changed\n")

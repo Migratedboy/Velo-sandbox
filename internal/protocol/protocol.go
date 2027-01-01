@@ -127,12 +127,19 @@ type KillResult struct {
 	Killed    bool   `json:"killed"`
 }
 
+// RuntimeInfo reports whether one built-in runtime executable is available.
+type RuntimeInfo struct {
+	Name      string `json:"name"`
+	Available bool   `json:"available"`
+}
+
 // PingResult is returned by PING.
 type PingResult struct {
-	Version      string   `json:"version"`
-	Platform     string   `json:"platform"`
-	Protocol     string   `json:"protocol"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	Version      string        `json:"version"`
+	Platform     string        `json:"platform"`
+	Protocol     string        `json:"protocol"`
+	Capabilities []string      `json:"capabilities,omitempty"`
+	Runtimes     []RuntimeInfo `json:"runtimes,omitempty"`
 }
 
 // WriteMessage writes a length-prefixed JSON frame.

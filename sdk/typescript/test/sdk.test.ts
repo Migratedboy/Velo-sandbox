@@ -325,7 +325,7 @@ test("runStream accumulates output, fires callbacks, and forwards options", asyn
   }
 });
 
-test("maps Windows drive and WSL UNC workspace paths for a WSL2 daemon",
+test("maps Windows drive and WSL UNC workspace and volume paths for a WSL2 daemon",
   { skip: process.platform !== "win32" },
   async () => {
     const mock = await startMock((req) => {
@@ -362,6 +362,16 @@ test("maps Windows drive and WSL UNC workspace paths for a WSL2 daemon",
       await unc.run("console.log('x')");
       await unc.kill();
       assert.equal((mock.requests[2].payload as Record<string, unknown>).workspace, "/home/me/proj");
+
+      const vol = new Sandbox({ workspace: "D:\\proj\\app", endpoint: mock.endpoint });
+      await vol.run("console.log('x')", {
+        volumes: [{ hostPath: "D:\\data", sandboxPath: "data" }, { hostPath: "/already/posix", sandboxPath: "posix" }],
+      });
+      await vol.kill();
+      assert.deepEqual((mock.requests[4].payload as Record<string, unknown>).volumes, [
+        { hostPath: "/mnt/d/data", sandboxPath: "data" },
+        { hostPath: "/already/posix", sandboxPath: "posix" },
+      ]);
     } finally {
       await mock.close();
     }

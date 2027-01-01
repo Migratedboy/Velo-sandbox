@@ -6,6 +6,7 @@ export type {
   FileDiff,
   RunOptions,
   RunResult,
+  RunStreamOptions,
   RuntimeName,
   SandboxOptions,
 } from "./types.js";

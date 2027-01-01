@@ -7,7 +7,8 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "sb": "./dist/cli.js"
+    "sb": "./dist/cli.js",
+    "sandbox-mcp": "./dist/mcp/main.js"
   },
   "exports": {
     ".": {
@@ -30,5 +31,9 @@
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4.6.7"
   }
 }

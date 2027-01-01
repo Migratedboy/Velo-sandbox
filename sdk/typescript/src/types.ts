@@ -36,6 +36,11 @@ export interface RunOptions {
   networkAllow?: string[];
 }
 
+export interface RunStreamOptions extends RunOptions {
+  onStdout?: (data: string) => void;
+  onStderr?: (data: string) => void;
+}
+
 export interface SandboxOptions {
   /** Host workspace directory. Read-only base; writes stay in the sandbox until commit(). */
   workspace: string;

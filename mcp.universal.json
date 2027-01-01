@@ -1,0 +1,16 @@
+{
+  "server": "sandbox",
+  "package": "sandbox-engine@latest",
+  "command": "npx",
+  "options": {
+    "root": ".",
+    "autoStart": true,
+    "allowNetwork": true,
+    "allowVolume": true,
+    "readOnly": false,
+    "endpoint": null,
+    "daemonBin": null,
+    "tokenEnv": "SANDBOX_ENGINE_TOKEN"
+  },
+  "env": {}
+}

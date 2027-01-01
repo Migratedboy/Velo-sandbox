@@ -1,7 +1,8 @@
 import path from "node:path";
-import { callDaemon, resolveEndpoint, parseEndpoint, connect } from "./client.js";
+import { randomUUID } from "node:crypto";
+import { callDaemon, resolveEndpoint, parseEndpoint, connect, MAX_FRAME_BYTES } from "./client.js";
 import { SandboxError } from "./errors.js";
-import type { DiffResult, FileDiff, RunOptions, RunResult, SandboxOptions } from "./types.js";
+import type { DiffResult, FileDiff, RunOptions, RunResult, RunStreamOptions, SandboxOptions } from "./types.js";
 
 interface WireRunResult {
   sandboxId: string;
@@ -62,6 +63,18 @@ function normalizeWorkspace(workspace: string, style: SandboxOptions["pathStyle"
   return windowsPathToWsl(abs);
 }
 
+/** Map a volume host path the same way as the workspace path. */
+function mapHostPath(hostPath: string, style: SandboxOptions["pathStyle"]): string {
+  if (style === "posix" || process.platform !== "win32") {
+    return hostPath;
+  }
+  if (style === "auto" && hostPath.startsWith("/")) {
+    return hostPath;
+  }
+  const abs = path.win32.isAbsolute(hostPath) ? hostPath : path.win32.resolve(hostPath);
+  return windowsPathToWsl(abs);
+}
+
 /**
  * Promise-based client for one ephemeral sandbox.
  *
@@ -71,6 +84,7 @@ function normalizeWorkspace(workspace: string, style: SandboxOptions["pathStyle"
  */
 export class Sandbox {
   private readonly workspace: string;
+  private readonly pathStyle?: SandboxOptions["pathStyle"];
   private readonly runtime: string;
   private readonly cwd: string;
   private readonly timeoutMs?: number;
@@ -81,9 +95,11 @@ export class Sandbox {
   private readonly token?: string;
   private readonly requestTimeoutMs?: number;
   private sandboxId?: string;
+  private activeSandboxId?: string;
 
   constructor(options: SandboxOptions) {
     this.workspace = normalizeWorkspace(options.workspace, options.pathStyle);
+    this.pathStyle = options.pathStyle;
     this.runtime = options.runtime ?? "node";
     this.cwd = options.cwd ?? ".";
     this.timeoutMs = options.timeoutMs;
@@ -93,6 +109,10 @@ export class Sandbox {
     this.endpoint = resolveEndpoint(options);
     this.token = options.token ?? process.env.SANDBOX_ENGINE_TOKEN;
     this.requestTimeoutMs = options.requestTimeoutMs;
+  }
+
+  private mapVolumes(volumes: NonNullable<RunOptions["volumes"]>): NonNullable<RunOptions["volumes"]> {
+    return volumes.map((volume) => ({ ...volume, hostPath: mapHostPath(volume.hostPath, this.pathStyle) }));
   }
 
   /** Current daemon sandbox id, or undefined before the first run / after commit or kill. */
@@ -128,7 +148,7 @@ export class Sandbox {
     if (maxMemoryMiB !== undefined) payload.maxMemoryMiB = maxMemoryMiB;
     if (maxCpuCores !== undefined) payload.maxCpuCores = maxCpuCores;
     if (Object.keys(env).length > 0) payload.env = env;
-    if (opts.volumes && opts.volumes.length > 0) payload.volumes = opts.volumes;
+    if (opts.volumes && opts.volumes.length > 0) payload.volumes = this.mapVolumes(opts.volumes);
     if (opts.secrets && opts.secrets.length > 0) payload.secrets = opts.secrets;
     if (opts.networkAllow && opts.networkAllow.length > 0) payload.networkAllow = opts.networkAllow;
 
@@ -139,6 +159,7 @@ export class Sandbox {
       throw new SandboxError("IO_ERROR", "RUN response is missing sandboxId", response.reqId);
     }
     this.sandboxId = raw.sandboxId;
+    this.activeSandboxId = undefined;
     return {
       sandboxId: raw.sandboxId,
       stdout: raw.stdout ?? "",
@@ -154,11 +175,10 @@ export class Sandbox {
   }
 
   /** Run code with streaming output. Calls onStdout/onStderr as chunks arrive. */
-  async runStream(
-    input: string | RunOptions,
-    options?: Omit<RunOptions, "code"> & { onStdout?: (data: string) => void; onStderr?: (data: string) => void },
-  ): Promise<RunResult> {
-    const opts: RunOptions = typeof input === "string" ? { ...options, code: input } : { ...input };
+  runStream(code: string, options?: Omit<RunStreamOptions, "code">): Promise<RunResult>;
+  runStream(options: RunStreamOptions): Promise<RunResult>;
+  async runStream(input: string | RunStreamOptions, options?: Omit<RunStreamOptions, "code">): Promise<RunResult> {
+    const opts: RunStreamOptions = typeof input === "string" ? { ...options, code: input } : { ...input };
     if (typeof opts.code !== "string" || opts.code.length === 0) {
       throw new SandboxError("INVALID_REQUEST", "code is required");
     }
@@ -178,17 +198,19 @@ export class Sandbox {
     if (maxMemoryMiB !== undefined) payload.maxMemoryMiB = maxMemoryMiB;
     if (maxCpuCores !== undefined) payload.maxCpuCores = maxCpuCores;
     if (Object.keys(env).length > 0) payload.env = env;
-    if (opts.volumes) payload.volumes = opts.volumes;
+    if (opts.volumes) payload.volumes = this.mapVolumes(opts.volumes);
     if (opts.secrets) payload.secrets = opts.secrets;
     if (opts.networkAllow) payload.networkAllow = opts.networkAllow;
 
-    // Streaming: use callDaemon but with RUN_STREAM op. Since callDaemon expects one response,
-    // we instead do a raw streaming read here.
+    // Streaming uses RUN_STREAM and reads multiple frames from one connection.
     const endpoint = parseEndpoint(this.endpoint);
-    const reqId = (await import("node:crypto")).randomUUID();
-    const request = { reqId, op: "RUN_STREAM", payload };
-    if (this.token) (request as any).token = this.token;
+    const reqId = randomUUID();
+    const request: { reqId: string; op: string; payload: unknown; token?: string } = { reqId, op: "RUN_STREAM", payload };
+    if (this.token) request.token = this.token;
     const json = Buffer.from(JSON.stringify(request), "utf8");
+    if (json.length > MAX_FRAME_BYTES) {
+      throw new SandboxError("INVALID_REQUEST", `request of ${json.length} bytes exceeds frame limit ${MAX_FRAME_BYTES}`, reqId);
+    }
     const header = Buffer.allocUnsafe(4);
     header.writeUInt32BE(json.length, 0);
     const frame = Buffer.concat([header, json]);
@@ -208,14 +230,28 @@ export class Sandbox {
           const len = buffer.readUInt32BE(0);
           if (len === 0 || len > (16 << 20)) { finish(() => reject(new SandboxError("IO_ERROR", "bad frame", reqId))); return; }
           if (buffer.length < 4 + len) return;
-          const body = JSON.parse(buffer.subarray(4, 4 + len).toString("utf8"));
+          let body: { reqId?: string; ok?: boolean; error?: { code?: string; message?: string }; payload?: Record<string, any> };
+          try {
+            body = JSON.parse(buffer.subarray(4, 4 + len).toString("utf8"));
+          } catch (err) {
+            finish(() => reject(new SandboxError("IO_ERROR", `invalid response JSON: ${String(err)}`, reqId)));
+            return;
+          }
           buffer = buffer.subarray(4 + len);
-          if (body.ok === false) { finish(() => reject(new SandboxError(body.error?.code ?? "INTERNAL", body.error?.message ?? "err", reqId))); return; }
+          if (body.reqId !== undefined && body.reqId !== reqId) {
+            finish(() => reject(new SandboxError("IO_ERROR", "daemon response reqId does not match request", reqId)));
+            return;
+          }
+          if (!body.ok) { finish(() => reject(new SandboxError(body.error?.code ?? "INTERNAL", body.error?.message ?? "unknown daemon error", reqId))); return; }
           const p = body.payload;
-          if (p?.type === "stdout") { const d = p.data ?? ""; stdout += d; options?.onStdout?.(d); }
-          else if (p?.type === "stderr") { const d = p.data ?? ""; stderr += d; options?.onStderr?.(d); }
+          if (p?.type === "started") {
+            if (typeof p.data === "string" && p.data.length > 0) this.activeSandboxId = p.data;
+          }
+          else if (p?.type === "stdout") { const d = p.data ?? ""; stdout += d; opts.onStdout?.(d); }
+          else if (p?.type === "stderr") { const d = p.data ?? ""; stderr += d; opts.onStderr?.(d); }
           else if (p?.type === "done") {
             this.sandboxId = p.sandboxId;
+            this.activeSandboxId = undefined;
             finish(() => resolve({
               sandboxId: p.sandboxId,
               stdout,
@@ -231,7 +267,10 @@ export class Sandbox {
           }
         }
       });
-      socket.on("error", (e: any) => finish(() => reject(new SandboxError("CONNECTION_ERROR", String(e), reqId))));
+      socket.on("error", (e: NodeJS.ErrnoException) => {
+        const detail = e.code ? `${e.code}: ${e.message}` : e.message;
+        finish(() => reject(new SandboxError("CONNECTION_ERROR", `cannot reach sandboxd at ${this.endpoint}: ${detail}`, reqId)));
+      });
       socket.on("end", () => { if (!settled) finish(() => reject(new SandboxError("IO_ERROR", "closed early", reqId))); });
     });
     return result;
@@ -268,7 +307,7 @@ export class Sandbox {
 
   /** Discard the sandbox and all of its writes. Safe to call more than once. */
   async kill(): Promise<void> {
-    const sandboxId = this.sandboxId;
+    const sandboxId = this.sandboxId ?? this.activeSandboxId;
     if (!sandboxId) return;
     try {
       const response = await callDaemon(
@@ -279,10 +318,12 @@ export class Sandbox {
         this.requestTimeoutMs ?? 5000,
       );
       void (response.payload as WireKillResult);
-      this.sandboxId = undefined;
+      if (this.sandboxId === sandboxId) this.sandboxId = undefined;
+      if (this.activeSandboxId === sandboxId) this.activeSandboxId = undefined;
     } catch (err) {
       if (err instanceof SandboxError && err.code === "NOT_FOUND") {
-        this.sandboxId = undefined;
+        if (this.sandboxId === sandboxId) this.sandboxId = undefined;
+        if (this.activeSandboxId === sandboxId) this.activeSandboxId = undefined;
         return;
       }
       throw err;

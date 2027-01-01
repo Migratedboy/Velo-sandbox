@@ -1,0 +1,17 @@
+{
+  "servers": {
+    "sandbox": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "sdk/typescript/dist/mcp/main.js",
+        "--root",
+        ".",
+        "--auto-start",
+        "--allow-network",
+        "--allow-volume"
+      ],
+      "env": {}
+    }
+  }
+}

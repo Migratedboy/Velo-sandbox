@@ -13,7 +13,7 @@ from typing import Any, Callable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from sandbox_engine import DiffResult, FileDiff, Sandbox, SandboxError
-from sandbox_engine.client import normalize_workspace, parse_endpoint
+from sandbox_engine.client import map_host_path, normalize_workspace, parse_endpoint
 
 
 def _recv_exact(conn: socket.socket, length: int) -> bytes:
@@ -358,6 +358,10 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(normalize_workspace(r"\\wsl$\Ubuntu\srv\app", "auto", platform="win32"), "/srv/app")
         self.assertEqual(normalize_workspace("/tmp/ws", "auto", platform="win32"), "/tmp/ws")
         self.assertEqual(normalize_workspace("/tmp/ws", "posix", platform="win32"), "/tmp/ws")
+        self.assertEqual(map_host_path(r"D:\data", "auto", platform="win32"), "/mnt/d/data")
+        self.assertEqual(map_host_path("/already/posix", "auto", platform="win32"), "/already/posix")
+        self.assertEqual(map_host_path(r"D:\data", "posix", platform="win32"), r"D:\data")
+        self.assertEqual(map_host_path(r"D:\data", "auto", platform="linux"), r"D:\data")
         with self.assertRaises(SandboxError):
             normalize_workspace("", "auto")
         with self.assertRaises(SandboxError):

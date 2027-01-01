@@ -1,13 +1,13 @@
-# velo-sandbox
+# sandbox-engine
 
 <p align="center">
-  <img src="assets/hero.gif" alt="velo-sandbox animated banner" width="100%">
+  <img src="assets/hero.gif" alt="sandbox-engine animated banner" width="100%">
 </p>
 
 Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daemon is Go. It ships TypeScript and Python SDKs and an `sb` CLI. The design target is local execution with copy-on-write isolation, strict default security, and millisecond warm-start latency.
 
 **Target platforms:** Linux (native), macOS (Seatbelt), Windows via WSL2.  
-**SDKs:** TypeScript / Node.js (`sdk/typescript`, package `velo-sandbox`, promise-only) and Python (`sdk/python`, synchronous). The npm package also installs the `sb` CLI.  
+**SDKs:** TypeScript / Node.js (`sdk/typescript`, package `sandbox-engine`, promise-only) and Python (`sdk/python`, synchronous). The npm package also installs the `sb` CLI and the `sandbox-mcp` stdio MCP server.  
 **Status:** MVP starter. See [Verified vs. not verified](#verified-vs-not-verified) before you rely on it for hostile code.
 
 ---
@@ -20,7 +20,8 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 - **Pre-warmed process pool** – after a run, the engine prepares one idle runtime worker for the same runtime, working directory, and limits. Idle workers are already started and blocked on stdin (`read(2)`), so they use no CPU. A request that finds one has `warmHit: true`.
 - **macOS backend** – `sandbox-exec` Seatbelt profile with a writable APFS clone (`cp -cR`, fallback `cp -R`) and the same snapshot diff/commit/warm-pool logic.
 - **Windows path** – `sandboxd.exe serve` launches and supervises the Linux daemon inside WSL2. It finds a sibling `sandboxd-linux-<arch>` binary (or `--wsl-binary`), finds or installs a real Linux Node.js for the Node runtime, passes the token through `WSLENV`, maps a Windows `--state-dir` to `/mnt/<drive>`, and exposes the daemon on `tcp://127.0.0.1:7522` through WSL2 localhost forwarding. Windows SDKs and the CLI map `D:\proj\app` to `/mnt/d/proj/app` and `\\wsl.localhost\Ubuntu\...` to `/...`.
-- **TypeScript SDK + `sb` CLI** – lazy sandbox creation, `run`, `diff`, `commit`, `kill`, typed results, mapped `SandboxError`, Windows/WSL path mapping, and mock-daemon tests. The npm package installs `sb` (`sb run`, `sb ping`).
+- **TypeScript SDK + `sb` CLI** – lazy sandbox creation, `run`, `diff`, `commit`, `kill`, typed results, mapped `SandboxError`, Windows/WSL path mapping, and mock-daemon tests. The npm package installs `sb` (`sb run`, `sb ping`, `sb mcp`) and `sandbox-mcp`.
+- **MCP server (stdio)** – six tools: `sandbox_run` (code or safe command mode), `sandbox_diff`, `sandbox_commit`, `sandbox_kill`, `sandbox_list`, and `sandbox_ping`. Includes workspace-root policy, read-only/network/volume flags, session ownership, per-sandbox FIFO queues, cancellation, throttled progress, result bounds, optional auto-start with cleanup, and additive daemon `PING.runtimes`. See [docs/mcp.md](docs/mcp.md).
 - **Python SDK** – synchronous standard-library client with the same operations, snake_case dataclasses, context-manager cleanup, Windows/WSL path mapping, and mock-daemon tests (`sdk/python`).
 - **Newer features** – persistent volumes (`volumes`), secrets injection (`secrets` + `--secrets-file`, values redacted to `***`), streaming output (`runStream`), selective network (`networkAllow`), and additional runtimes (`ruby`, `php`, `go`, `rust`, `java`).
 
@@ -30,6 +31,10 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 
 - [TypeScript SDK](sdk/typescript/README.md)
 - [Python SDK](sdk/python/README.md)
+- [MCP server (`sandbox-mcp` / `sb mcp`)](docs/mcp.md)
+- [MCP client setup for every AI coding agent](docs/mcp-clients.md)
+- [Roadmap: agent and CI integrations](docs/roadmap-agent-ci.md)
+- [Phase plans: five implementation documents](docs/plan/README.md)
 - [Live smoke, benchmark, and stress scripts](scripts/)
 
 ---
@@ -42,7 +47,7 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 │  import { Sandbox } ...      │
 └──────────────┬───────────────┘
                │ 4-byte length + JSON frame
-               │ unix:///tmp/velo-sandbox.sock
+               │ unix:///tmp/sandbox-engine.sock
                │ or tcp://127.0.0.1:7522 (WSL2)
 ┌──────────────▼───────────────┐
 │  sandboxd (Go)               │
@@ -54,9 +59,10 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 │  sandboxd __sandbox-child (one process per worker)   │
 │  namespaces: user, mount, PID, net, IPC, UTS         │
 │  mount overlay(workspace RO + upper RW)              │
-│  mount tmpfs scratch; mount fresh /proc              │
-│  Landlock allowlist → rlimits → seccomp → exec       │
-│  runtime is PID 1 (node - | python3 - | bash -s)     │
+│  mount scratch + /tmp tmpfs; mount fresh /proc       │
+│  bind proxy socket; Landlock → rlimits → seccomp     │
+│  helper is PID 1; forks runtime child (node - ...)   │
+│  bridge: 127.0.0.1:8118 → /tmp/sandbox-proxy.sock    │
 └──────────────────────────────────────────────────────┘
 ```
 
@@ -89,15 +95,15 @@ On macOS the lower/upper pair is replaced by one APFS clone directory (`sessions
 |-------|--------------|
 | User namespace | Maps container UID/GID 0 to the daemon's host UID/GID. No real root. `setgroups` disabled. |
 | Mount namespace | Private mounts. Overlay workspace, 64 MiB tmpfs scratch, fresh `/proc` for the new PID namespace. `nosuid`/`nodev`; scratch is also `noexec`. |
-| PID namespace | Runtime is PID 1. When PID 1 exits, the kernel kills every process in the namespace. |
-| Network namespace | Loopback-only namespace. Combined with seccomp allowing `socket(2)` only for `AF_UNIX`, there is no outbound path. |
+| PID namespace | The helper is PID 1 and supervises the runtime child. When PID 1 exits, the kernel kills every process in the namespace. |
+| Network namespace | Loopback-only namespace. With `networkAllow`, a per-sandbox host filtering proxy socket is bind-mounted at `/tmp/sandbox-proxy.sock`, and an in-sandbox bridge listens on `127.0.0.1:8118`; `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (upper and lower case) point to it. Only proxy-aware clients are filtered; raw sockets bypass the allow list. Without `networkAllow`, no proxy env is set and `AF_INET`/`AF_INET6` sockets are denied. |
 | IPC / UTS namespace | Isolated SysV/POSIX IPC and hostname (`sandbox`). |
-| Landlock LSM | Filesystem allowlist. Read+execute: `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc`, `/proc`, `/sys`, and the runtime prefix (for example an NVM Node install). Read+write: overlay workspace and scratch. Read/write files under `/dev`. Everything else is denied, including `$HOME`, `~/.ssh`, `~/.aws`, and `.env` files outside the workspace. |
-| seccomp-BPF | Allows `socket(2)` only for `AF_UNIX` (local pipes/sockets); returns `EPERM` for other domains. Allows local socket operations (`connect`, `bind`, `listen`, `accept*`, `send*`, `recv*`, `setsockopt`, `getsockopt`, `shutdown`) so runtimes such as Node.js can use piped stdio and Unix sockets. Still returns `EPERM` for mount/namespace changes, `ptrace`, `process_vm_*`, `kcmp`, `bpf`, `perf_event_open`, `userfaultfd`, `keyctl`/`add_key`/`request_key`, module/kexec/reboot/swap/time changes, `open_by_handle_at`, the new mount API, `io_uring_*`, `pidfd_getfd`, and `mknod`/`mknodat` (`ioperm`/`iopl` on amd64). Non-native syscall ABIs are killed. |
+| Landlock LSM | Filesystem allowlist. Read+execute: `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc`, `/proc`, `/sys`, and the runtime prefix (for example an NVM Node install). Read+write: overlay workspace and scratch. Read/write files under `/dev`. `/tmp` is a private tmpfs with execute-only traversal plus access to `/tmp/sandbox-proxy.sock`. Everything else is denied, including `$HOME`, `~/.ssh`, `~/.aws`, and `.env` files outside the workspace. |
+| seccomp-BPF | Allows `socket(2)` only for `AF_UNIX` (local pipes/sockets) unless `networkAllow` is set (then `AF_INET`/`AF_INET6` are also allowed); returns `EPERM` for other domains. Allows local socket operations (`connect`, `bind`, `listen`, `accept*`, `send*`, `recv*`, `setsockopt`, `getsockopt`, `shutdown`) so runtimes such as Node.js can use piped stdio and Unix sockets. Still returns `EPERM` for mount/namespace changes, `ptrace`, `process_vm_*`, `kcmp`, `bpf`, `perf_event_open`, `userfaultfd`, `keyctl`/`add_key`/`request_key`, module/kexec/reboot/swap/time changes, `open_by_handle_at`, the new mount API, `io_uring_*`, `pidfd_getfd`, and `mknod`/`mknodat` (`ioperm`/`iopl` on amd64). Non-native syscall ABIs are killed. |
 | rlimits | `RLIMIT_CORE=0`, `RLIMIT_NOFILE=256`, `RLIMIT_FSIZE=256 MiB`, `RLIMIT_CPU≈timeout+1s`, `RLIMIT_NPROC=host task count + maxProcesses × 64 + 256` (shared per-UID fallback budget; the strict per-sandbox cap is cgroup `pids.max`). |
 | cgroup v2 (when delegated) | Auto-delegated under the user systemd `app.slice` when possible. `memory.max=512 MiB` default, `memory.swap.max=0`, `memory.oom.group=1`, `pids.max=64` default, `cpu.max=1.0 core` default, `cpu.max.burst=quota/2` (50 ms credit at 1 core). Helpers enter the leaf through `clone3(CLONE_INTO_CGROUP)`. |
 
-**Clean environment:** the runtime gets only `PATH` (runtime directory plus system paths), `HOME` (overlay workspace), `TMPDIR`/`TMP`/`TEMP` (scratch tmpfs), `LANG`, `LC_ALL`, `TERM=dumb`, and `SANDBOXED=1`. Host environment variables (API keys, cloud credentials) do not enter the sandbox.
+**Clean environment:** the runtime gets only `PATH` (runtime directory plus system paths), `HOME` (overlay workspace), `TMPDIR`/`TMP`/`TEMP` (scratch tmpfs), `LANG`, `LC_ALL`, `TERM=dumb`, and `SANDBOXED=1`. When `networkAllow` is set, the proxy environment variables are added. Host environment variables (API keys, cloud credentials) do not enter the sandbox.
 
 **Defaults**
 
@@ -182,11 +188,11 @@ GOOS=windows GOARCH=amd64 go build -o build/sandboxd-windows-amd64.exe ./cmd/san
 ### Linux
 
 ```bash
-./build/sandboxd serve --listen unix:///tmp/velo-sandbox.sock
+./build/sandboxd serve --listen unix:///tmp/sandbox-engine.sock
 ```
 
 ```ts
-import { Sandbox } from "velo-sandbox";
+import { Sandbox } from "sandbox-engine";
 
 const sb = new Sandbox({ workspace: process.cwd(), runtime: "node" });
 const result = await sb.run("const fs = require('node:fs'); fs.writeFileSync('out.txt', 'ok\\n'); console.log('done');");
@@ -206,7 +212,7 @@ From Windows, start the daemon with the sibling Linux binary in the same folder:
 
 For a large workspace on `/mnt/d`, the first snapshot can be slow. A Windows-side Bash run with the whole project root took about 10.7 s, so the default 10 s run timeout expired; pass `--timeout-ms` or use a smaller workspace.
 
-For the Node runtime, the launcher finds a real Linux `node` binary in WSL before it starts the daemon. It checks common locations (`~/.local/node/bin`, `~/.local/bin`, nvm, fnm, volta, mise, asdf, nodenv, `/usr/bin`, `/usr/local/bin`, and the WSL `PATH`) and rejects Windows `node.exe` and symlinks that resolve under `/mnt`. If none exists, it downloads Node.js 22.15.0 for the WSL architecture from nodejs.org, verifies the SHA-256 checksum, and installs it once at `~/.local/share/velo-sandbox/node`. Use `--wsl-node PATH` (or `SANDBOX_ENGINE_WSL_NODE`) to pick a specific Linux binary. If the download fails, the daemon still starts for Bash and Python and prints a warning.
+For the Node runtime, the launcher finds a real Linux `node` binary in WSL before it starts the daemon. It checks common locations (`~/.local/node/bin`, `~/.local/bin`, nvm, fnm, volta, mise, asdf, nodenv, `/usr/bin`, `/usr/local/bin`, and the WSL `PATH`) and rejects Windows `node.exe` and symlinks that resolve under `/mnt`. If none exists, it downloads Node.js 22.15.0 for the WSL architecture from nodejs.org, verifies the SHA-256 checksum, and installs it once at `~/.local/share/sandbox-engine/node`. Use `--wsl-node PATH` (or `SANDBOX_ENGINE_WSL_NODE`) to pick a specific Linux binary. If the download fails, the daemon still starts for Bash and Python and prints a warning.
 
 Or run the Linux daemon manually inside WSL2 (Ubuntu in this repo's tests):
 
@@ -219,7 +225,7 @@ export PATH="$HOME/.local/node/bin:$PATH"   # or any Linux Node install
 From Windows Node.js:
 
 ```ts
-import { Sandbox } from "velo-sandbox";
+import { Sandbox } from "sandbox-engine";
 
 const sb = new Sandbox({
   workspace: "D:\\proj\\app", // SDK maps it to /mnt/d/proj/app
@@ -230,7 +236,7 @@ const result = await sb.run("console.log('hello from WSL2')");
 await sb.kill();
 ```
 
-- The Windows SDK defaults to `tcp://127.0.0.1:7522`; Linux/macOS default to `unix:///tmp/velo-sandbox.sock`.
+- The Windows SDK defaults to `tcp://127.0.0.1:7522`; Linux/macOS default to `unix:///tmp/sandbox-engine.sock`.
 - WSL2 localhost forwarding was verified in this environment.
 - If you pass a WSL path from Windows (`/home/me/proj`), the SDK leaves it unchanged. If you pass `\\wsl.localhost\Ubuntu\home\me\proj`, it maps to `/home/me/proj`.
 - `sandboxd.exe serve` is a Windows launcher; the sandbox itself runs in WSL2. Native Windows kernel isolation is not implemented.
@@ -239,7 +245,7 @@ await sb.kill();
 ### macOS
 
 ```bash
-./build/sandboxd-darwin-arm64 serve --listen unix:///tmp/velo-sandbox.sock
+./build/sandboxd-darwin-arm64 serve --listen unix:///tmp/sandbox-engine.sock
 ```
 
 The daemon requires `/usr/bin/sandbox-exec`. It clones the workspace with `cp -cR` (APFS copy-on-write) and falls back to `cp -R`. This backend compiles for `darwin/arm64` and `darwin/amd64` and is now exercised on real macOS hardware (GitHub Actions `macos-latest`, arm64) by `.github/workflows/ci.yml`: Go tests, `go vet`, the TypeScript and Python SDK tests, and `scripts/live-macos-smoke.mjs` all pass there. The smoke covers Bash, Python, and Node runs, piped stdio, network blocking, host-secret blocking, timeout, commit, rollback, plus volumes, secrets, streaming, and networkAllow.
@@ -251,7 +257,7 @@ The daemon requires `/usr/bin/sandbox-exec`. It clones the workspace with `cp -c
 ## SDK API (promise-only)
 
 ```ts
-import { Sandbox, SandboxError } from "velo-sandbox";
+import { Sandbox, SandboxError } from "sandbox-engine";
 
 const sb = new Sandbox({ workspace: "/path/to/project", runtime: "node" });
 
@@ -273,7 +279,7 @@ await sb.commit();                                        // or: await sb.kill()
 | `env` | Extra environment variables merged on top of the sandbox's clean base env. Keys must be valid POSIX variable names. Host env is never inherited. |
 | `volumes` | Mount host directories into the sandbox (per run). Each entry: `{ hostPath, sandboxPath, readOnly? }`. `sandboxPath` must be relative. On Linux the host path is bind-mounted at `sandboxPath` inside the workspace. On macOS the host directory is linked at `sandboxPath` (symlink) and the host path is also allowlisted; `readOnly` controls write access. |
 | `secrets` | Secret names to inject from the daemon's secrets provider (per run). Each name becomes `SANDBOX_SECRET_<NAME>` in the sandbox env. Values are redacted to `***` in stdout/stderr. |
-| `networkAllow` | Allowed outbound targets as `host:port` (per run). Empty means deny all. Enforced by Seatbelt on macOS; Linux has no outbound path regardless. On macOS, Seatbelt only accepts `*` or `localhost` as the host; loopback IPs are normalized to `localhost`, and other hosts/IPs are ignored with a warning. |
+| `networkAllow` | Allowed outbound targets as `host:port` (per run). Empty means deny all. On macOS, enforced by Seatbelt; Seatbelt only accepts `*` or `localhost` as the host, loopback IPs are normalized to `localhost`, and other hosts/IPs are ignored with a warning. On Linux, a host-side filtering HTTP/HTTPS CONNECT proxy is exposed to the sandbox through `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (set to `http://127.0.0.1:8118`); the proxy's Unix socket is bind-mounted into the sandbox at `/tmp/sandbox-proxy.sock`. Each sandbox has its own host-side proxy socket and allow file under its session directory, so concurrent sandboxes do not share an allow list. Only proxy-aware clients are filtered: programs that ignore these env vars (or use raw sockets) bypass it. The proxy covers CONNECT (HTTPS) and plain HTTP forwarding. |
 | `endpoint` | `unix:///path` or `tcp://127.0.0.1:port`. |
 | `socketPath` | Alias that becomes `unix://` + path. |
 | `token` | Shared token for TCP endpoints. Falls back to `SANDBOX_ENGINE_TOKEN`. |
@@ -365,7 +371,7 @@ Transport: one request per connection. Frame = 4-byte big-endian length + UTF-8 
 
 // GET_DIFF / COMMIT payload: { "sandboxId": "sb_..." } → { "sandboxId": "...", "files": [...] }
 // KILL payload:             { "sandboxId": "sb_..." } → { "sandboxId": "...", "killed": true }
-// PING payload:             none                      → { "version": "0.1.0", "platform": "linux", "protocol": "velo-sandbox/1" }
+// PING payload:             none                      → { "version": "0.2.0", "platform": "linux", "protocol": "sandbox-engine/1" }
 ```
 
 Session ids are random (`sb_` + 16 hex characters). Unknown sandbox ids return `NOT_FOUND` for diff/commit; `kill()` treats that as already discarded.
@@ -376,8 +382,8 @@ Session ids are random (`sb_` + 16 hex characters). Unknown sandbox ids return `
 
 ```text
 sandboxd serve
-  --listen ENDPOINT          default: unix:///tmp/velo-sandbox.sock (unix), tcp://127.0.0.1:7522 (Windows launcher)
-  --state-dir DIR            Linux default: /dev/shm/velo-sandbox-<uid> (tmpfs), else user cache dir; Windows launcher maps a Windows path to /mnt/<drive>
+  --listen ENDPOINT          default: unix:///tmp/sandbox-engine.sock (unix), tcp://127.0.0.1:7522 (Windows launcher)
+  --state-dir DIR            Linux default: /dev/shm/sandbox-engine-<uid> (tmpfs), else user cache dir; Windows launcher maps a Windows path to /mnt/<drive>
   --token SECRET             shared auth token (or SANDBOX_ENGINE_TOKEN)
   --warm-pool-size N         default 1; 0 disables
   --max-processes N          default 64, range 1–4096
@@ -407,15 +413,26 @@ sb ping --endpoint tcp://127.0.0.1:7522 --token "$SANDBOX_ENGINE_TOKEN"
 
 `sb run` reads code from `-c/--code`, `--file PATH`, positional arguments, or stdin. It writes runtime stdout and stderr through, and discards changes unless `--commit` is set. `--json` prints `{ "run": ..., "commit": ... }` with `commit: null` on discard. The exit code is the runtime exit code; client or daemon errors exit 2. Run `sb help` for options. From Git Bash with a WSL POSIX path, prefix `MSYS_NO_PATHCONV=1` or pass a Windows drive path.
 
+### MCP server
+
+The package also installs `sandbox-mcp`, and `sb mcp` runs the same stdio server:
+
+```bash
+sandbox-mcp --root /home/me/projects --endpoint unix:///tmp/sandbox-engine.sock
+sb mcp --root /home/me/projects --read-only --auto-start
+```
+
+It exposes six tools: `sandbox_run`, `sandbox_diff`, `sandbox_commit`, `sandbox_kill`, `sandbox_list`, and `sandbox_ping`. See [docs/mcp.md](docs/mcp.md) for tool inputs, policy flags, cancellation and auto-start behavior, troubleshooting, and client configurations for Claude Desktop, Cursor, VS Code, and Windows/WSL2.
+
 ### cgroup v2 delegation
 
 On Linux, `serve` resolves a writable cgroup v2 parent in this order:
 
 1. `SANDBOX_ENGINE_CGROUP_ROOT` if set.
-2. A delegated cgroup root under the user's systemd `app.slice`: `.../user@<uid>.service/app.slice/velo-sandbox-<uid>`. On WSL2 and other systemd hosts, `serve` re-execs once through `systemd-run --user --scope -p Delegate=yes` so the daemon's current cgroup is user-owned and the kernel allows child migration. It enables `cpu`, `memory`, and `pids` in `app.slice` and the delegated root.
+2. A delegated cgroup root under the user's systemd `app.slice`: `.../user@<uid>.service/app.slice/sandbox-engine-<uid>`. On WSL2 and other systemd hosts, `serve` re-execs once through `systemd-run --user --scope -p Delegate=yes` so the daemon's current cgroup is user-owned and the kernel allows child migration. It enables `cpu`, `memory`, and `pids` in `app.slice` and the delegated root.
 3. The daemon's current cgroup directory as a fallback.
 
-Each worker gets a fresh leaf `velo-sandbox-<session>-<n>` with `memory.max`, `memory.swap.max`, `memory.oom.group`, `pids.max`, `cpu.max`, and `cpu.max.burst`. The helper is forked directly into the leaf with `clone3(CLONE_INTO_CGROUP)` (Linux 5.7+), so there is no attach race.
+Each worker gets a fresh leaf `sandbox-engine-<session>-<n>` with `memory.max`, `memory.swap.max`, `memory.oom.group`, `pids.max`, `cpu.max`, and `cpu.max.burst`. The helper is forked directly into the leaf with `clone3(CLONE_INTO_CGROUP)` (Linux 5.7+), so there is no attach race.
 
 If no writable/delegated parent is available, the run carries a warning in `RunResult.warnings` and falls back to rlimits and wall-clock timeout. The WSL2 implementation and kernel enforcement are live-tested by `scripts/live-cgroup-smoke.py`.
 
@@ -433,8 +450,8 @@ If no writable/delegated parent is available, the run carries a warning in `RunR
 - **Landlock fallback is weaker.** `--allow-degraded-fs` uses tmpfs/bind masks over known credential directories (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, `~/.azure`, cloud config dirs, `.netrc`, `.npmrc`, `.git-credentials`, shell histories). It does **not** block arbitrary `.env` files outside the workspace, and a warning is attached to each run. Default mode fails closed if Landlock is absent. `SANDBOX_ENGINE_FORCE_DEGRADED_FS=1` simulates missing Landlock for tests; without `--allow-degraded-fs` it fails closed.
 - **No overlayfs fallback on Linux.** If `mount -t overlay` fails inside the user namespace (old kernel, unusual lower filesystem), the run returns `SANDBOX_SETUP`.
 - **macOS warnings are always present.** The Seatbelt warning is intentional so callers do not mistake the backend for a hard memory/CPU boundary.
-- **No idle session TTL.** Sessions live until `commit`, `kill`, or daemon shutdown. Session directories older than 24 hours are removed at daemon startup. Add an idle reaper before running untrusted long-lived daemons.
-- **Unix socket default is `/tmp/velo-sandbox.sock`** with mode `0600`. On multi-user machines, pass `--listen unix:///run/user/<uid>/velo-sandbox.sock` and `socketPath` in the SDK.
+- **Idle session reaper.** Each engine reaps idle sessions after `--idle-ttl` seconds (default 1800; 0 disables the reaper). Stale session directories older than 24 hours are also removed at daemon startup. `commit` and `kill` end a session immediately.
+- **Unix socket default is `/tmp/sandbox-engine.sock`** with mode `0600`. On multi-user machines, pass `--listen unix:///run/user/<uid>/sandbox-engine.sock` and `socketPath` in the SDK.
 - **TCP requires care.** The daemon only binds loopback. Use `--token` for TCP, especially in WSL2. The token is sent as plaintext inside the local framed JSON; loopback/WSL2 forwarding is local-only but not a substitute for mTLS on shared hosts.
 - **Fallback process cap is coarse.** Without delegated cgroup v2, `RLIMIT_NPROC` counts every task of the host UID. The engine sets it to `host task count + maxProcesses × 64 + 256` so parallel sandboxes do not block each other. A fork loop can start more children before the wall-clock timeout and PID-namespace teardown stop it. Strict per-sandbox caps (`pids.max=64`) need cgroup v2.
 
@@ -442,7 +459,7 @@ If no writable/delegated parent is available, the run carries a warning in `RunR
 
 ## Performance measurements
 
-Measured on this machine: Windows Node.js v26.13.1 client → `sandboxd` inside WSL2 Ubuntu 26.04.1 (kernel 6.18.58.1, x86_64) → Bash or Node runtime inside namespaces. State dir on tmpfs (`/dev/shm/velo-sandbox-1000`). The warm/cold and Node numbers below were measured before live cgroup delegation was available (rlimit/timeout fallback). `durationMs` is daemon-side time from acquire/spawn to process exit; it excludes client IPC and diff computation.
+Measured on this machine: Windows Node.js v26.13.1 client → `sandboxd` inside WSL2 Ubuntu 26.04.1 (kernel 6.18.58.1, x86_64) → Bash or Node runtime inside namespaces. State dir on tmpfs (`/dev/shm/sandbox-engine-1000`). The warm/cold and Node numbers below were measured before live cgroup delegation was available (rlimit/timeout fallback). `durationMs` is daemon-side time from acquire/spawn to process exit; it excludes client IPC and diff computation.
 
 **Bash, 30 warm samples + 10 cold sandboxes (`scripts/bench-warm.mjs`):**
 
@@ -451,7 +468,7 @@ Measured on this machine: Windows Node.js v26.13.1 client → `sandboxd` inside 
 | Warm pool (`echo ok`) | 1.03 ms | **1.88 ms** | 3.18 ms | 4.40 ms | 30 / 30 |
 | Cold (`echo cold`, new sandbox each) | 16.18 ms | **17.85 ms** | 25.07 ms | 25.07 ms | — |
 
-Earlier runs with the same tmpfs build gave warm median 1.53–3.24 ms and cold median 6.11–13.87 ms. WSL2 scheduling and cache state move absolute numbers between runs; the warm median stayed under 5 ms in all measured runs. Putting the state directory on ext4 (`~/.cache/velo-sandbox`) raised warm median to 5.3 ms, which is why tmpfs is the Linux default.
+Earlier runs with the same tmpfs build gave warm median 1.53–3.24 ms and cold median 6.11–13.87 ms. WSL2 scheduling and cache state move absolute numbers between runs; the warm median stayed under 5 ms in all measured runs. Putting the state directory on ext4 (`~/.cache/sandbox-engine`) raised warm median to 5.3 ms, which is why tmpfs is the Linux default.
 
 **Node runtime (v22.14.0 Linux in WSL2, `scripts/live-node-smoke.mjs`):**
 
@@ -473,11 +490,11 @@ Earlier runs with the same tmpfs build gave warm median 1.53–3.24 ms and cold 
 - `go test ./...` on Windows passes (`protocol`, `engine`, `daemon`). Linux-compiled Go test binaries for protocol, engine (including the fake-cgroup layout test), daemon, and Unix listener tests passed in WSL2 earlier. After the final `RLIMIT_NPROC` change, Linux build/vet pass and the live WSL2 suites below pass.
 - Cross-builds and cross-vet pass for `linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64`, and `windows/arm64`.
 - macOS end-to-end smoke (`scripts/live-macos-smoke.mjs`) passes on GitHub Actions `macos-latest` (arm64): Bash, Python, and Node runs; piped stdio; network and host-secret blocking; wall-clock timeout; commit and rollback. CI workflow: `.github/workflows/ci.yml`.
-- `sdk/typescript`: `npm run build` and `npm test` pass (7 tests: 4 SDK mock-daemon tests + 3 `sb` CLI tests). `npm pack --dry-run` lists 20 files, including `dist/cli.js` and the `sb` bin entry.
-- `sdk/python`: 8 unit tests pass on WSL2 Python 3.14.4 with a mock daemon (lifecycle, kill, error mapping, connection error, request timeout, context manager, Windows path mapping, endpoint parsing). `sandbox_engine-0.1.0-py3-none-any.whl` builds with `setuptools.build_meta`, installs with a temporary `pip.pyz` into a clean target, imports from that target, and runs the live filesystem smoke test.
-- Live cgroup v2 enforcement (`scripts/live-cgroup-smoke.py`, WSL2, daemon auto-entered a systemd user scope and created `app.slice/velo-sandbox-1000`): no cgroup warnings; inside the sandbox `cpu.max=25000 100000`, `memory.max=67108864`, `pids.max=64`; a CPU busy loop at 0.25 core used 0.157 s CPU over 0.600 s wall; a 96 MiB allocation under a 64 MiB cap was OOM-killed (exit 137); spawning children stopped at 63 with `pids.max=64`; no cgroup leaves remained after kill.
+- `sdk/typescript`: `npm run build` and `npm test` pass (including the SDK, `sb` CLI, and MCP unit/stdio tests). `npm pack --dry-run` lists `dist/cli.js`, `dist/mcp/main.js`, and both `sb` and `sandbox-mcp` bin entries.
+- `sdk/python`: 10 unit tests pass on WSL2 Python 3.14.4 with a mock daemon (lifecycle, kill, error mapping, connection error, request timeout, context manager, Windows path mapping, endpoint parsing). `sandbox_engine-0.1.0-py3-none-any.whl` builds with `setuptools.build_meta`, installs with a temporary `pip.pyz` into a clean target, imports from that target, and runs the live filesystem smoke test.
+- Live cgroup v2 enforcement (`scripts/live-cgroup-smoke.py`, WSL2, daemon auto-entered a systemd user scope and created `app.slice/sandbox-engine-1000`): no cgroup warnings; inside the sandbox `cpu.max=25000 100000`, `memory.max=67108864`, `pids.max=64`; a CPU busy loop at 0.25 core used 0.157 s CPU over 0.600 s wall; a 96 MiB allocation under a 64 MiB cap was OOM-killed (exit 137); spawning children stopped at 63 with `pids.max=64`; no cgroup leaves remained after kill.
 - Native Windows launcher (`build/sandboxd-windows-amd64.exe serve`): found sibling `sandboxd-linux-amd64`, launched it in WSL2, entered a delegated cgroup, and served `sb ping` plus Bash runs on `D:\new project\scripts` and the whole `D:\new project` root (with `--timeout-ms 60000`, about 10.7 s) over `tcp://127.0.0.1:7522` from Windows.
-- Windows Node runtime discovery (fresh cache, WSL had only `~/.local/bin/node` symlinked to Windows `node.exe`): the launcher skipped the Windows symlink, downloaded Node.js 22.15.0 for Linux x64 with SHA-256 verification to `~/.local/share/velo-sandbox/node`, and `sb run -r node` plus `scripts/live-node-smoke.mjs` passed from the Windows client. A cached restart found the installed node with no download message. `--wsl-node /home/yash/.local/bin/node` failed fast with a clear error.
+- Windows Node runtime discovery (fresh cache, WSL had only `~/.local/bin/node` symlinked to Windows `node.exe`): the launcher skipped the Windows symlink, downloaded Node.js 22.15.0 for Linux x64 with SHA-256 verification to `~/.local/share/sandbox-engine/node`, and `sb run -r node` plus `scripts/live-node-smoke.mjs` passed from the Windows client. A cached restart found the installed node with no download message. `--wsl-node /home/yash/.local/bin/node` failed fast with a clear error.
 - Landlock-degraded mode (`scripts/live-degraded-smoke.py`, `--allow-degraded-fs` plus `SANDBOX_ENGINE_FORCE_DEGRADED_FS=1`): `~/.ssh` and `~/.netrc` were masked, an arbitrary host `.env` outside the workspace was readable as expected for the weaker fallback, and the degraded warning was present. Without `--allow-degraded-fs` the same forced-unavailable run failed closed with `SANDBOX_SETUP` (`Landlock LSM is not available`).
 - Extended filesystem live smoke (`scripts/live-fs-smoke.py`): modified text and binary files (`contentBase64`), mode changes (`0755`, `0600`), modified/added symlinks, empty directory add/delete, directory mode change, file/symlink/directory type replacements, opaque directory replacement (`opaque/old.txt` deleted + `opaque/new.txt` added), setuid bit stripped to `0755`, commit matched the target tree, large binary content omission, and rollback on kill all passed.
 - Live CLI from Windows Node to WSL2 daemon: `sb ping` works; `sb run --json --commit` works with a WSL path (`MSYS_NO_PATHCONV=1`); default discard works; Windows drive path `D:\rea-tmp\sb-cli-win` was mapped to `/mnt/d/rea-tmp/sb-cli-win`; host output and discarded file were verified.
@@ -487,7 +504,7 @@ Earlier runs with the same tmpfs build gave warm median 1.53–3.24 ms and cold 
   - second run hits the warm pool (4.245 ms in the final smoke run);
   - commit writes changes to the host; `kill()` discards uncommitted changes;
   - Python: `socket()` → `EPERM`; host secret outside workspace → `EACCES`; host `/tmp` write → `EACCES`; `/proc/self/status` read allowed; `.env` inside workspace readable; UID 0 inside user namespace;
-  - `mount -t tmpfs` fails (`permission denied`, exit 32); runtime is PID 1;
+  - `mount -t tmpfs` fails (`permission denied`, exit 32); the helper is PID 1 and the runtime runs as its child;
   - 350 ms timeout kills a Python `sleep(10)` at 367.53 ms (`exitCode 124`, `timedOut: true`);
   - the process cap stops child creation at 63 (`spawn_failed_at 63 errno 11`, `pids.max=64`), then the 3 s timeout ends the run (`exitCode 124`, 3041.05 ms); no `sleep` processes remain after `kill()`;
   - `cwd: "../"` → `INVALID_REQUEST`.

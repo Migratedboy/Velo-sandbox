@@ -6,15 +6,67 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
-// AllowFile is read on every connection to get the current allow list.
-const AllowFile = "/tmp/sandbox-allow.txt"
+// SandboxSocketPath is the stable path where the host socket is bind-mounted
+// inside each sandbox.
+const SandboxSocketPath = "/tmp/sandbox-proxy.sock"
 
-func readAllow() []string {
-	data, err := os.ReadFile(AllowFile)
+// BridgeAddr is the loopback address the in-sandbox bridge listens on.
+const BridgeAddr = "127.0.0.1:8118"
+
+const dialTimeout = 10 * time.Second
+
+// Server is a filtering proxy listening on one socket with one allow file.
+// The allow file is read on every connection so a session can change its
+// allow list between runs.
+type Server struct {
+	ln        net.Listener
+	allowFile string
+}
+
+// Start listens on socketPath and serves in the background.
+func Start(socketPath, allowFile string) (*Server, error) {
+	_ = os.Remove(socketPath)
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(socketPath, 0o600); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(socketPath)
+		return nil, err
+	}
+	return newServer(ln, allowFile), nil
+}
+
+func newServer(ln net.Listener, allowFile string) *Server {
+	s := &Server{ln: ln, allowFile: allowFile}
+	go s.serve()
+	return s
+}
+
+func (s *Server) serve() {
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		go s.handle(conn)
+	}
+}
+
+// Close stops the server and closes the listener.
+func (s *Server) Close() error {
+	return s.ln.Close()
+}
+
+func readAllow(allowFile string) []string {
+	data, err := os.ReadFile(allowFile)
 	if err != nil {
 		return nil
 	}
@@ -28,154 +80,126 @@ func readAllow() []string {
 	return out
 }
 
+// allowed reports whether target matches one of the allow entries.
+// Entries are host:port, host (port 80), *.domain[:port], *[:port], or *:*.
 func allowed(target string, allow []string) bool {
-	host, port, err := net.SplitHostPort(target)
-	if err != nil {
-		host = target
-		port = ""
-	}
-	if port == "" {
-		port = "80"
-	}
-	for _, a := range allow {
-		aHost, aPort, _ := net.SplitHostPort(a)
+	host, port := splitHostPort(target, "80")
+	for _, entry := range allow {
+		aHost, aPort := splitHostPort(entry, "80")
 		if aHost == "" {
-			aHost = a
-			aPort = ""
+			continue
 		}
-		if aPort == "" {
-			aPort = "80"
+		if aPort != "*" && aPort != port {
+			continue
 		}
-		hostMatch := aHost == "*" || strings.EqualFold(aHost, host)
-		portMatch := aPort == "" || aPort == "*" || aPort == port
-		if hostMatch && portMatch {
+		if aHost == "*" || aHost == host {
 			return true
 		}
-		// IP suffix match
-		if strings.HasPrefix(aHost, "*.") {
-			suffix := aHost[1:]
-			if strings.HasSuffix(host, suffix) && (aPort == "" || aPort == "*" || aPort == port) {
-				return true
-			}
+		if strings.HasPrefix(aHost, "*.") && strings.HasSuffix(host, aHost[1:]) {
+			return true
 		}
 	}
 	return false
 }
 
-// Serve listens on the Unix socket at path and filters connections.
-func Serve(socketPath string) error {
-	_ = os.Remove(socketPath)
-	ln, err := net.Listen("unix", socketPath)
+// splitHostPort parses host[:port], strips IPv6 brackets, lowercases the host,
+// and uses defaultPort when the port is missing.
+func splitHostPort(value, defaultPort string) (string, string) {
+	value = strings.TrimSpace(value)
+	host, port, err := net.SplitHostPort(value)
 	if err != nil {
-		return err
+		host = strings.Trim(value, "[]")
 	}
-	defer ln.Close()
-	os.Chmod(socketPath, 0o600)
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			continue
-		}
-		go handle(conn)
+	if port == "" {
+		port = defaultPort
 	}
+	return strings.ToLower(host), port
 }
 
-func handle(conn net.Conn) {
+func (s *Server) handle(conn net.Conn) {
 	defer conn.Close()
-	r := bufio.NewReader(conn)
-	req, err := httpReadRequest(r)
+	br := bufio.NewReader(conn)
+	req, err := http.ReadRequest(br)
 	if err != nil {
 		return
 	}
-	allow := readAllow()
+	allow := readAllow(s.allowFile)
 
-	if req.method == "CONNECT" {
-		target := req.target
+	if req.Method == http.MethodConnect {
+		target := req.RequestURI
+		if target == "" {
+			target = req.Host
+		}
 		if !allowed(target, allow) {
-			fmt.Fprintf(conn, "HTTP/1.1 403 Forbidden\r\n\r\n")
+			writeStatus(conn, http.StatusForbidden)
 			return
 		}
-		upstream, err := net.Dial("tcp", target)
+		upstream, err := net.DialTimeout("tcp", target, dialTimeout)
 		if err != nil {
-			fmt.Fprintf(conn, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+			writeStatus(conn, http.StatusBadGateway)
 			return
 		}
 		defer upstream.Close()
-		fmt.Fprintf(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-		go io.Copy(upstream, conn)
-		io.Copy(conn, upstream)
+		if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			return
+		}
+		tunnel(conn, br, upstream)
 		return
 	}
 
-	// HTTP request: forward
-	host := req.headers["Host"]
+	host := req.URL.Host
 	if host == "" {
-		// parse from target
-		u := req.target
-		if strings.HasPrefix(u, "http://") {
-			u = u[7:]
-		}
-		if i := strings.Index(u, "/"); i >= 0 {
-			host = u[:i]
-		} else {
-			host = u
-		}
+		host = req.Host
 	}
 	if !allowed(host, allow) {
-		fmt.Fprintf(conn, "HTTP/1.1 403 Forbidden\r\n\r\n")
+		writeStatus(conn, http.StatusForbidden)
 		return
 	}
-	upstream, err := net.Dial("tcp", host)
+	upstreamHost, port := splitHostPort(host, "80")
+	target := net.JoinHostPort(upstreamHost, port)
+	upstream, err := net.DialTimeout("tcp", target, dialTimeout)
 	if err != nil {
-		fmt.Fprintf(conn, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+		writeStatus(conn, http.StatusBadGateway)
 		return
 	}
 	defer upstream.Close()
-	// forward request
-	fmt.Fprintf(upstream, "%s %s %s\r\n", req.method, req.target, req.proto)
-	for k, v := range req.headers {
-		fmt.Fprintf(upstream, "%s: %s\r\n", k, v)
-	}
-	fmt.Fprintf(upstream, "\r\n")
-	if req.body != nil {
-		io.Copy(upstream, req.body)
-	}
-	go io.Copy(upstream, conn)
-	io.Copy(conn, upstream)
-}
 
-type request struct {
-	method  string
-	target  string
-	proto   string
-	headers map[string]string
-	body    io.Reader
-}
-
-func httpReadRequest(r *bufio.Reader) (*request, error) {
-	line, err := r.ReadString('\n')
+	req.Header.Del("Proxy-Connection")
+	req.Header.Del("Proxy-Authorization")
+	req.RequestURI = ""
+	req.Close = true
+	if err := req.Write(upstream); err != nil {
+		writeStatus(conn, http.StatusBadGateway)
+		return
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(upstream), req)
 	if err != nil {
-		return nil, err
+		writeStatus(conn, http.StatusBadGateway)
+		return
 	}
-	line = strings.TrimRight(line, "\r\n")
-	parts := strings.SplitN(line, " ", 3)
-	if len(parts) < 3 {
-		return nil, fmt.Errorf("bad request line")
+	resp.Close = true
+	_ = resp.Write(conn)
+}
+
+func writeStatus(conn net.Conn, code int) {
+	_, _ = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nConnection: close\r\n\r\n", code, http.StatusText(code))
+}
+
+type closeWriter interface {
+	CloseWrite() error
+}
+
+// tunnel copies bytes in both directions for CONNECT. Half-close lets the
+// other direction finish without dropping buffered data.
+func tunnel(client net.Conn, clientReader io.Reader, upstream net.Conn) {
+	go func() {
+		_, _ = io.Copy(upstream, clientReader)
+		if cw, ok := upstream.(closeWriter); ok {
+			_ = cw.CloseWrite()
+		}
+	}()
+	_, _ = io.Copy(client, upstream)
+	if cw, ok := client.(closeWriter); ok {
+		_ = cw.CloseWrite()
 	}
-	req := &request{method: parts[0], target: parts[1], proto: parts[2], headers: map[string]string{}}
-	for {
-		hl, err := r.ReadString('\n')
-		if err != nil {
-			break
-		}
-		hl = strings.TrimRight(hl, "\r\n")
-		if hl == "" {
-			break
-		}
-		if i := strings.Index(hl, ":"); i >= 0 {
-			req.headers[strings.TrimSpace(hl[:i])] = strings.TrimSpace(hl[i+1:])
-		}
-	}
-	req.body = r
-	return req, nil
 }

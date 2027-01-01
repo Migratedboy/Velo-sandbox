@@ -3,8 +3,6 @@ package main
 
 import (
 	"fmt"
-	"io"
-	"net"
 	"os"
 	"runtime"
 
@@ -16,13 +14,6 @@ func main() {
 	// Hidden re-exec entry point used inside new Linux namespaces.
 	if len(os.Args) > 1 && os.Args[1] == "__sandbox-child" {
 		os.Exit(engine.RunLinuxChild())
-	}
-	if len(os.Args) > 1 && os.Args[1] == "__sandbox-proxy-bridge" {
-		// args: socketPath port
-		if len(os.Args) < 4 {
-			os.Exit(2)
-		}
-		os.Exit(runProxyBridge(os.Args[2], os.Args[3]))
 	}
 	if len(os.Args) < 2 {
 		usage()
@@ -76,30 +67,6 @@ and delegates a cgroup under app.slice, so memory, CPU, and process caps are enf
 Windows: sandboxd.exe serve launches the Linux daemon inside WSL2 and exposes it on
 tcp://127.0.0.1:7522 through WSL2 localhost forwarding.
 `)
-}
-
-func runProxyBridge(socketPath, port string) int {
-	ln, err := net.Listen("tcp", "127.0.0.1:"+port)
-	if err != nil {
-		return 1
-	}
-	defer ln.Close()
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			continue
-		}
-		go func(c net.Conn) {
-			defer c.Close()
-			up, err := net.Dial("unix", socketPath)
-			if err != nil {
-				return
-			}
-			defer up.Close()
-			go io.Copy(up, c)
-			io.Copy(c, up)
-		}(conn)
-	}
 }
 
 func platformDefaultEndpoint() string {

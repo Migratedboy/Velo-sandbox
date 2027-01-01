@@ -69,7 +69,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 	if req.Op == protocol.OpRunStream {
-		_ = conn.SetWriteDeadline(time.Now().Add(120 * time.Second))
+		_ = conn.SetWriteDeadline(time.Now().Add(time.Duration(engine.MaxTimeoutMs)*time.Millisecond + 30*time.Second))
 		s.handleStream(ctx, conn, &req)
 		return
 	}
@@ -97,7 +97,7 @@ func (s *Server) dispatch(ctx context.Context, req *protocol.Request) protocol.R
 
 	switch req.Op {
 	case protocol.OpPing:
-		return payloadResponse(resp, protocol.PingResult{Version: s.Version, Platform: runtime.GOOS, Protocol: protocol.Protocol, Capabilities: []string{"run", "diff", "commit", "kill", "volumes", "secrets", "network-allow", "streaming", "runtimes"}})
+		return payloadResponse(resp, protocol.PingResult{Version: s.Version, Platform: runtime.GOOS, Protocol: protocol.Protocol, Capabilities: []string{"run", "diff", "commit", "kill", "volumes", "secrets", "network-allow", "streaming", "runtimes"}, Runtimes: engine.RuntimeAvailability()})
 	case protocol.OpRun:
 		var p protocol.RunPayload
 		if err := decodePayload(req.Payload, &p); err != nil {
@@ -159,6 +159,7 @@ func (s *Server) handleStream(ctx context.Context, conn net.Conn, req *protocol.
 		return
 	}
 	// Send done frame.
+	_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	done := map[string]any{
 		"type":       "done",
 		"exitCode":   res.ExitCode,

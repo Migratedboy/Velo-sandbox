@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"sandboxengine/internal/protocol"
+	"sandboxengine/internal/proxy"
 )
 
 type linuxChildConfig struct {
@@ -33,6 +34,7 @@ type linuxChildConfig struct {
 	SensitivePaths  []string          `json:"sensitivePaths"`
 	Volumes         []protocol.Volume `json:"volumes,omitempty"`
 	NetworkAllow    []string          `json:"networkAllow,omitempty"`
+	ProxySocket     string            `json:"proxySocket,omitempty"`
 	MemoryMiB       int               `json:"memoryMiB"`
 	CPUCores        float64           `json:"cpuCores"`
 	TimeoutMs       int               `json:"timeoutMs"`
@@ -43,7 +45,8 @@ type linuxChildConfig struct {
 
 // RunLinuxChild is the hidden helper entry point. The parent starts it with
 // clone flags for user, mount, PID, net, IPC, and UTS namespaces. The helper
-// builds the overlay, applies Landlock and seccomp, then execs the runtime as PID 1.
+// builds the overlay, applies Landlock and seccomp, then forks the runtime as
+// a child and waits for it.
 func helperDebug(format string, args ...any) {
 	if os.Getenv("SANDBOX_DEBUG") == "1" {
 		fmt.Fprintf(os.Stderr, "sandbox debug: "+format+"\n", args...)
@@ -65,7 +68,11 @@ func RunLinuxChild() int {
 		childFail(err)
 	}
 	// Start the filtering-proxy bridge in this process (survives for the run).
-	go runProxyBridge()
+	if len(cfg.NetworkAllow) > 0 {
+		if err := startProxyBridge(); err != nil {
+			childFail(fmt.Errorf("start proxy bridge: %w", err))
+		}
+	}
 	// Fork the runtime as a child and wait.
 	argv := append([]string{cfg.ExeName}, cfg.Args...)
 	cmd := exec.Command(cfg.Exe, cfg.Args...)
@@ -77,13 +84,7 @@ func RunLinuxChild() int {
 	if err := cmd.Start(); err != nil {
 		childFail(fmt.Errorf("start %s: %w", cfg.Exe, err))
 	}
-	if err := cmd.Wait(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			os.Exit(exitErr.ExitCode())
-		}
-		childFail(err)
-	}
-	return 0
+	return decodeExit(cmd.Wait())
 }
 
 func childFail(err error) {
@@ -142,10 +143,32 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 	}
 	helperDebug("hostname ok")
 
-	// Bring up loopback so the in-sandbox proxy bridge can listen on 127.0.0.1.
-	_ = exec.Command("/sbin/ip", "link", "set", "lo", "up").Run()
-	_ = exec.Command("/bin/ip", "link", "set", "lo", "up").Run()
-	_ = cfg
+	// Give the sandbox a private /tmp so the proxy socket placeholder never
+	// touches the host filesystem.
+	if err := syscall.Mount("tmpfs", "/tmp", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "size=1m,mode=1777"); err != nil {
+		return fmt.Errorf("mount sandbox /tmp: %w", err)
+	}
+	allowNet := len(cfg.NetworkAllow) > 0
+	if allowNet {
+		if cfg.ProxySocket == "" {
+			return errors.New("networkAllow requires a proxy socket")
+		}
+		// Bring up loopback so the in-sandbox proxy bridge can listen.
+		// The helper has no PATH, so try the known locations.
+		for _, ip := range []string{"/sbin/ip", "/bin/ip", "/usr/sbin/ip", "/usr/bin/ip"} {
+			if _, err := os.Stat(ip); err == nil {
+				_ = exec.Command(ip, "link", "set", "lo", "up").Run()
+				break
+			}
+		}
+		sbSock := proxy.SandboxSocketPath
+		if err := os.WriteFile(sbSock, nil, 0o600); err != nil {
+			return fmt.Errorf("create proxy socket placeholder: %w", err)
+		}
+		if err := syscall.Mount(cfg.ProxySocket, sbSock, "", syscall.MS_BIND, ""); err != nil {
+			return fmt.Errorf("bind proxy socket: %w", err)
+		}
+	}
 
 	// Filesystem allowlist: only runtime/system paths (read+exec), /dev, and
 	// the overlay workspace + scratch tmpfs (read+write). $HOME, other .env
@@ -158,8 +181,13 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 		abi = 0
 	}
 	if abi >= 1 {
-		roDirs := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/sys", "/tmp", cfg.RuntimeRoot}
+		roDirs := []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/proc", "/sys", cfg.RuntimeRoot}
+		execDirs := []string{filepath.Dir(proxy.SandboxSocketPath)}
 		rwDirs := []string{cfg.Merged, cfg.Scratch}
+		var sockFiles []string
+		if allowNet {
+			sockFiles = append(sockFiles, proxy.SandboxSocketPath)
+		}
 		for _, vol := range cfg.Volumes {
 			sbPath := filepath.Join(cfg.Merged, filepath.FromSlash(vol.SandboxPath))
 			if vol.ReadOnly {
@@ -168,7 +196,7 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 				rwDirs = append(rwDirs, sbPath)
 			}
 		}
-		if err := applyLandlock(roDirs, rwDirs, "/dev"); err != nil {
+		if err := applyLandlock(roDirs, rwDirs, execDirs, sockFiles, "/dev"); err != nil {
 			if !cfg.AllowDegradedFS {
 				return fmt.Errorf("landlock: %w", err)
 			}
@@ -208,28 +236,34 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 	return nil
 }
 
-func runProxyBridge() {
-	ln, err := net.Listen("tcp", "127.0.0.1:8118")
+// startProxyBridge listens on the loopback address inside the sandbox netns
+// and forwards each TCP connection to the host proxy socket. Listen is
+// synchronous so the runtime never races the listener.
+func startProxyBridge() error {
+	ln, err := net.Listen("tcp", proxy.BridgeAddr)
 	if err != nil {
-		return
+		return err
 	}
-	defer ln.Close()
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			continue
-		}
-		go func(c net.Conn) {
-			defer c.Close()
-			up, err := net.Dial("unix", "/tmp/sandbox-proxy.sock")
+	go func() {
+		defer ln.Close()
+		for {
+			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			defer up.Close()
-			go io.Copy(up, c)
-			io.Copy(c, up)
-		}(conn)
-	}
+			go func(c net.Conn) {
+				defer c.Close()
+				up, err := net.Dial("unix", proxy.SandboxSocketPath)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				go io.Copy(up, c)
+				_, _ = io.Copy(c, up)
+			}(conn)
+		}
+	}()
+	return nil
 }
 
 func escapeOverlayOption(s string) string {
