@@ -174,8 +174,18 @@ func newCgroup(parent, id string, memoryMiB int, cpuCores float64, pidsMax int) 
 	}
 	path := filepath.Join(parent, "sandbox-engine-"+id)
 	if err := os.Mkdir(path, 0o755); err != nil {
-		cg.warnings = append(cg.warnings, fmt.Sprintf("cgroup v2 unavailable (%v): memory/CPU/process caps fall back to rlimits and timeout", err))
-		return cg
+		// A stale directory from a crashed previous run can block creation.
+		// Remove it and retry once before falling back to rlimits.
+		if os.IsExist(err) {
+			_ = os.Remove(path)
+			if err2 := os.Mkdir(path, 0o755); err2 != nil {
+				cg.warnings = append(cg.warnings, fmt.Sprintf("cgroup v2 unavailable (%v): memory/CPU/process caps fall back to rlimits and timeout", err2))
+				return cg
+			}
+		} else {
+			cg.warnings = append(cg.warnings, fmt.Sprintf("cgroup v2 unavailable (%v): memory/CPU/process caps fall back to rlimits and timeout", err))
+			return cg
+		}
 	}
 	cg.path = path
 

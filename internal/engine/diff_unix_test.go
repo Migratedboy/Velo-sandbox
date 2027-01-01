@@ -69,7 +69,7 @@ func TestDiffTreesExtended(t *testing.T) {
 	writeTestFile(t, work, "to-file", "now", 0o644)
 	writeTestFile(t, work, "to-dir/child.txt", "child", 0o644)
 
-	changes, err := diffTrees(base, work)
+	changes, err := diffTrees(base, work, nil)
 	if err != nil {
 		t.Fatalf("diffTrees: %v", err)
 	}
@@ -181,14 +181,14 @@ func TestCommitChangesExtended(t *testing.T) {
 	writeTestFile(t, work, "dir-mode/child.txt", "c", 0o644)
 	writeTestFile(t, work, "nested/new/file.txt", "new", 0o600)
 
-	changes, err := diffTrees(ws, work)
+	changes, err := diffTrees(ws, work, nil)
 	if err != nil {
 		t.Fatalf("diffTrees: %v", err)
 	}
 	if err := commitChanges(ws, changes); err != nil {
 		t.Fatalf("commitChanges: %v", err)
 	}
-	after, err := diffTrees(ws, work)
+	after, err := diffTrees(ws, work, nil)
 	if err != nil {
 		t.Fatalf("diff after commit: %v", err)
 	}

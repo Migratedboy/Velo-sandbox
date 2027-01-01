@@ -212,6 +212,7 @@ func (e *linuxEngine) createSession(workspace string) (*linuxSession, error) {
 	if err != nil {
 		return nil, NewError(protocol.CodeIO, "snapshot workspace: %v", err)
 	}
+	hs := hostSnapshotFromTree(baseTree)
 	s := &linuxSession{
 		engine:       e,
 		id:           id,
@@ -221,7 +222,7 @@ func (e *linuxEngine) createSession(workspace string) (*linuxSession, error) {
 		work:         filepath.Join(dir, "work"),
 		merged:       filepath.Join(dir, "merged"),
 		scratch:      filepath.Join(dir, "scratch"),
-		hostSnapshot: hostSnapshot(workspace),
+		hostSnapshot: hs,
 		baseTree:     baseTree,
 		lastUsed:     time.Now(),
 	}

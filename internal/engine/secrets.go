@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -18,8 +19,8 @@ type EnvSecretsProvider struct{}
 
 func (EnvSecretsProvider) GetSecret(name string) (string, error) {
 	key := "SANDBOX_SECRET_" + name
-	v := os.Getenv(key)
-	if v == "" {
+	v, ok := os.LookupEnv(key)
+	if !ok {
 		return "", fmt.Errorf("secret %q not found in environment (looked for %s)", name, key)
 	}
 	return v, nil
@@ -93,8 +94,14 @@ func redactSecretsInOutcome(outcome *workerOutcome, secrets []string, provider S
 
 // redactSecrets replaces known secret values in text with ***.
 func redactSecrets(text string, secrets []string) string {
-	for _, s := range secrets {
-		if s != "" {
+	// Copy and sort by length descending so longer values are replaced first.
+	// This avoids a short secret corrupting already-redacted or unrelated text.
+	// Values shorter than 4 characters are skipped: they are too short to redact
+	// safely and would wipe large parts of the output.
+	vals := append([]string(nil), secrets...)
+	sort.Slice(vals, func(i, j int) bool { return len(vals[i]) > len(vals[j]) })
+	for _, s := range vals {
+		if len(s) >= 4 {
 			text = strings.ReplaceAll(text, s, "***")
 		}
 	}

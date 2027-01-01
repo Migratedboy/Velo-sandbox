@@ -96,6 +96,7 @@ export class Sandbox {
   private readonly requestTimeoutMs?: number;
   private sandboxId?: string;
   private activeSandboxId?: string;
+  private killRequested = false;
 
   constructor(options: SandboxOptions) {
     this.workspace = normalizeWorkspace(options.workspace, options.pathStyle);
@@ -128,6 +129,7 @@ export class Sandbox {
     if (typeof opts.code !== "string" || opts.code.length === 0) {
       throw new SandboxError("INVALID_REQUEST", "code is required");
     }
+    this.killRequested = false;
 
     const payload: Record<string, unknown> = {
       code: opts.code,
@@ -160,6 +162,10 @@ export class Sandbox {
     }
     this.sandboxId = raw.sandboxId;
     this.activeSandboxId = undefined;
+    if (this.killRequested) {
+      this.killRequested = false;
+      void this.kill().catch(() => undefined);
+    }
     return {
       sandboxId: raw.sandboxId,
       stdout: raw.stdout ?? "",
@@ -182,6 +188,7 @@ export class Sandbox {
     if (typeof opts.code !== "string" || opts.code.length === 0) {
       throw new SandboxError("INVALID_REQUEST", "code is required");
     }
+    this.killRequested = false;
     const payload: Record<string, unknown> = {
       code: opts.code,
       runtime: opts.runtime ?? this.runtime,
@@ -245,11 +252,23 @@ export class Sandbox {
           if (!body.ok) { finish(() => reject(new SandboxError(body.error?.code ?? "INTERNAL", body.error?.message ?? "unknown daemon error", reqId))); return; }
           const p = body.payload;
           if (p?.type === "started") {
-            if (typeof p.data === "string" && p.data.length > 0) this.activeSandboxId = p.data;
+            if (typeof p.data === "string" && p.data.length > 0) {
+              this.activeSandboxId = p.data;
+              if (this.killRequested) {
+                this.killRequested = false;
+                void this.kill().catch(() => undefined);
+              }
+            }
           }
           else if (p?.type === "stdout") { const d = p.data ?? ""; stdout += d; opts.onStdout?.(d); }
           else if (p?.type === "stderr") { const d = p.data ?? ""; stderr += d; opts.onStderr?.(d); }
           else if (p?.type === "done") {
+            if (this.killRequested) {
+              this.killRequested = false;
+              this.activeSandboxId = undefined;
+              finish(() => reject(new SandboxError("CANCELLED", "request cancelled", reqId)));
+              return;
+            }
             this.sandboxId = p.sandboxId;
             this.activeSandboxId = undefined;
             finish(() => resolve({
@@ -308,7 +327,12 @@ export class Sandbox {
   /** Discard the sandbox and all of its writes. Safe to call more than once. */
   async kill(): Promise<void> {
     const sandboxId = this.sandboxId ?? this.activeSandboxId;
-    if (!sandboxId) return;
+    if (!sandboxId) {
+      // No id yet (run still in flight). Remember to kill once it arrives.
+      this.killRequested = true;
+      return;
+    }
+    this.killRequested = false;
     try {
       const response = await callDaemon(
         this.endpoint,

@@ -364,7 +364,13 @@ func cleanFileBasedBuildDirs(root string) {
 func hostSnapshot(workspace string) map[string]hostEntry {
 	out := make(map[string]hostEntry)
 	_ = filepath.WalkDir(workspace, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
+			return nil
+		}
+		if path != workspace && d.IsDir() && skippedDirNames[d.Name()] {
+			return filepath.SkipDir
+		}
+		if d.IsDir() {
 			return nil
 		}
 		info, err := d.Info()
@@ -381,6 +387,19 @@ func hostSnapshot(workspace string) map[string]hostEntry {
 		out[filepath.ToSlash(rel)] = hostEntry{Size: info.Size(), Mtime: info.ModTime().UnixNano()}
 		return nil
 	})
+	return out
+}
+
+// hostSnapshotFromTree derives a host snapshot from an already-walked snapshotTree,
+// avoiding a second full filesystem walk during session creation.
+func hostSnapshotFromTree(tree map[string]treeEntry) map[string]hostEntry {
+	out := make(map[string]hostEntry, len(tree))
+	for rel, e := range tree {
+		if e.Kind != kindFile {
+			continue
+		}
+		out[rel] = hostEntry{Size: e.Size, Mtime: e.Mtime}
+	}
 	return out
 }
 

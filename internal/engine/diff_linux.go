@@ -53,7 +53,7 @@ func diffUpper(base, upper string, baseTree map[string]treeEntry) ([]rawChange, 
 	entries := make(map[string]treeEntry)
 	var opaque []string
 	var whiteouts []string
-	err = filepath.WalkDir(upper, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(upper, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

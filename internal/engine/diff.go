@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"sandboxengine/internal/protocol"
@@ -56,43 +57,108 @@ func sha256File(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// skippedDirNames lists directory basenames that are never snapshotted.
+// These hold dependencies, VCS metadata, or build output that should not be
+// diffed or committed, and skipping them keeps large roots fast.
+var skippedDirNames = map[string]bool{
+	"node_modules": true,
+	".git":        true,
+	".svn":        true,
+	".hg":         true,
+	"__pycache__": true,
+	".cache":      true,
+	".next":       true,
+	".nuxt":       true,
+}
+
 // snapshotTree records regular files, symlinks, and directories. FIFOs,
 // sockets, and device nodes are ignored.
+//
+// Traversal and stat are split into two phases so that the (slow, often
+// network-bridged) stat calls can run in parallel. This keeps wake-up time
+// low on large or remote filesystems.
 func snapshotTree(root string) (map[string]treeEntry, error) {
-	entries := make(map[string]treeEntry)
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	type pending struct {
+		path     string
+		relSlash string
+	}
+	var pendingList []pending
+	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if p == root {
 			return nil
 		}
+		if d.IsDir() && skippedDirNames[d.Name()] {
+			return filepath.SkipDir
+		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
-		relSlash := filepath.ToSlash(rel)
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		mode := info.Mode()
-		switch {
-		case mode.IsDir():
-			entries[relSlash] = treeEntry{Kind: kindDirectory, Mode: mode.Perm()}
-		case mode&os.ModeSymlink != 0:
-			target, err := os.Readlink(p)
-			if err != nil {
-				return err
-			}
-			entries[relSlash] = treeEntry{Kind: kindSymlink, Target: target}
-		case mode.IsRegular():
-			entries[relSlash] = treeEntry{Kind: kindFile, Mode: mode.Perm(), Hash: "", Src: p, Size: info.Size(), Mtime: info.ModTime().UnixNano()}
-		}
+		pendingList = append(pendingList, pending{path: p, relSlash: filepath.ToSlash(rel)})
 		return nil
 	})
-	if err != nil {
-		return nil, err
+	if walkErr != nil {
+		return nil, walkErr
+	}
+
+	entries := make(map[string]treeEntry, len(pendingList))
+	var mu sync.Mutex
+	var firstErr error
+	recordErr := func(e error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = e
+		}
+		mu.Unlock()
+	}
+
+	// Worker pool for parallel Lstat/Readlink. Size tuned for I/O-bound walks.
+	const workers = 16
+	jobs := make(chan pending, len(pendingList))
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobs {
+				info, err := os.Lstat(job.path)
+				if err != nil {
+					recordErr(err)
+					continue
+				}
+				mode := info.Mode()
+				var entry treeEntry
+				switch {
+				case mode.IsDir():
+					entry = treeEntry{Kind: kindDirectory, Mode: mode.Perm()}
+				case mode&os.ModeSymlink != 0:
+					target, err := os.Readlink(job.path)
+					if err != nil {
+						recordErr(err)
+						continue
+					}
+					entry = treeEntry{Kind: kindSymlink, Target: target}
+				case mode.IsRegular():
+					entry = treeEntry{Kind: kindFile, Mode: mode.Perm(), Hash: "", Src: job.path, Size: info.Size(), Mtime: info.ModTime().UnixNano()}
+				default:
+					continue
+				}
+				mu.Lock()
+				entries[job.relSlash] = entry
+				mu.Unlock()
+			}
+		}()
+	}
+	for _, j := range pendingList {
+		jobs <- j
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
 	}
 	return entries, nil
 }
@@ -143,8 +209,11 @@ func diffSnapshots(base, work map[string]treeEntry) []rawChange {
 				out = append(out, rawChange{Path: rel, Change: "modified", Kind: kindSymlink, Target: we.Target})
 			}
 		default:
-			// Fast path: identical size, mtime, and mode means unchanged.
-			if be.Size == we.Size && be.Mtime == we.Mtime && be.Mode == we.Mode {
+			// Fast path: identical size, mtime, and mode means unchanged, but
+			// only for entries that did not come through the overlay upper layer.
+			// Upper-layer files (Src != "") are always hashed so a tampered
+			// mtime cannot hide a content change.
+			if be.Size == we.Size && be.Mtime == we.Mtime && be.Mode == we.Mode && we.Src == "" {
 				break
 			}
 			// Fall back to content hashing when metadata differs.

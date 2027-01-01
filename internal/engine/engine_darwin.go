@@ -205,7 +205,7 @@ func (e *darwinEngine) createSession(workspace string) (*darwinSession, error) {
 		dir:          dir,
 		work:         work,
 		scratch:      scratch,
-		hostSnapshot: hostSnapshot(workspace),
+		hostSnapshot: hostSnapshotFromTree(baseTree),
 		baseTree:     baseTree,
 		lastUsed:     time.Now(),
 	}
