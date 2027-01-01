@@ -7,8 +7,8 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "sb": "./dist/cli.js",
-    "sandbox-mcp": "./dist/mcp/main.js"
+    "sb": "dist/cli.js",
+    "sandbox-mcp": "dist/mcp/main.js"
   },
   "exports": {
     ".": {
