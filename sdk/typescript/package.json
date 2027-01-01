@@ -1,6 +1,6 @@
 {
   "name": "sandbox-engine",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Local sub-millisecond ephemeral sandbox engine for AI coding agents",
   "type": "module",
   "license": "MIT",
@@ -8,7 +8,8 @@
   "types": "./dist/index.d.ts",
   "bin": {
     "sb": "dist/cli.js",
-    "sandbox-mcp": "dist/mcp/main.js"
+    "sandbox-mcp": "dist/mcp/main.js",
+    "sandbox-engine": "dist/mcp/main.js"
   },
   "exports": {
     ".": {

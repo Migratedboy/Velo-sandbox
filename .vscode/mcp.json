@@ -2,9 +2,10 @@
   "servers": {
     "sandbox": {
       "type": "stdio",
-      "command": "node",
+      "command": "npx",
       "args": [
-        "sdk/typescript/dist/mcp/main.js",
+        "-y",
+        "sandbox-engine",
         "--root",
         ".",
         "--auto-start",

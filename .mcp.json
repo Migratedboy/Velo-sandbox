@@ -1,9 +1,10 @@
 {
   "mcpServers": {
     "sandbox": {
-      "command": "node",
+      "command": "npx",
       "args": [
-        "sdk/typescript/dist/mcp/main.js",
+        "-y",
+        "sandbox-engine",
         "--root",
         ".",
         "--auto-start",
