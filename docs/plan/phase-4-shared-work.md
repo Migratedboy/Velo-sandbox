@@ -126,7 +126,7 @@ Human mode prints one line per check with tags:
 
 ```text
 [ok]   endpoint     unix:///tmp/sandbox-engine.sock
-[ok]   daemon       sandbox-engine 0.2.0 (linux/amd64, protocol sandbox-engine/1)
+[ok]   daemon       nimpbox 0.2.0 (linux/amd64, protocol sandbox-engine/1)
 [ok]   workspace    /abs/project
 [ok]   sdk probe    exit 0 in 12 ms (warmHit=false)
 [ok]   runtime node exit 0
@@ -276,7 +276,7 @@ Dry-run behavior: workflow_dispatch input `dry-run: true` runs verify, builds, c
 
 ### 4.5 Rollback
 
-- npm: `npm unpublish sandbox-engine@X.Y.Z` only within policy window, or publish a patch `X.Y.Z+1` and deprecate the bad version (`npm deprecate`).
+- npm: `npm unpublish nimpbox@X.Y.Z` only within policy window, or publish a patch `X.Y.Z+1` and deprecate the bad version (`npm deprecate`).
 - PyPI: yank the release; publish fixed version.
 - GitHub Release: mark as prerelease or delete assets and replace tag with a fixed release; do not force-move tags that users pinned.
 - Document steps in `docs/release.md`.

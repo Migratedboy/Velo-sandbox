@@ -1,6 +1,6 @@
 {
   "server": "sandbox",
-  "package": "sandbox-engine@latest",
+  "package": "nimpbox@latest",
   "command": "npx",
   "options": {
     "root": ".",

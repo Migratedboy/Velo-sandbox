@@ -1,6 +1,6 @@
 # MCP client setup for every AI coding agent
 
-This guide shows how to connect the `sandbox-engine` MCP server to popular AI coding agents. The server is a stdio process. Every agent below uses the same three pieces:
+This guide shows how to connect the `nimpbox` MCP server to popular AI coding agents. The server is a stdio process. Every agent below uses the same three pieces:
 
 ## Universal config + converter
 
@@ -18,7 +18,7 @@ Supported `--agent` values: `claude-desktop`, `claude-code`, `cursor`, `vscode`,
 
 The universal file holds the server name, package, command, and options (root, autoStart, allowNetwork, allowVolume, readOnly, endpoint, daemonBin, tokenEnv). The converter maps those options to each agent's flag and key format.
 
-- **Command:** `npx -y sandbox-engine@latest mcp` (or a local `node sdk/typescript/dist/mcp/main.js`).
+- **Command:** `npx -y nimpbox@latest mcp` (or a local `node sdk/typescript/dist/mcp/main.js`).
 - **Root flag:** `--root /path/to/your/project` (repeatable).
 - **Daemon:** a running `sandboxd`, or `--auto-start` with a local daemon binary.
 
@@ -41,7 +41,7 @@ Config file location:
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
+      "args": ["-y", "nimpbox@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
       "env": {}
     }
   }
@@ -61,7 +61,7 @@ Project-level (shared with your team): create `.mcp.json` in the repo root:
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@latest", "mcp", "--root", ".", "--auto-start", "--allow-network", "--allow-volume"],
+      "args": ["-y", "nimpbox@latest", "mcp", "--root", ".", "--auto-start", "--allow-network", "--allow-volume"],
       "env": {}
     }
   }
@@ -71,7 +71,7 @@ Project-level (shared with your team): create `.mcp.json` in the repo root:
 Or add it globally with the CLI:
 
 ```bash
-claude mcp add sandbox -- npx -y sandbox-engine@latest mcp --root /path/to/your/project --auto-start
+claude mcp add sandbox -- npx -y nimpbox@latest mcp --root /path/to/your/project --auto-start
 ```
 
 Check it with `claude mcp list`. Remove with `claude mcp remove sandbox`.
@@ -87,7 +87,7 @@ Project-level: `.cursor/mcp.json`. Global: `~/.cursor/mcp.json`.
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
+      "args": ["-y", "nimpbox@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
       "env": {}
     }
   }
@@ -108,7 +108,7 @@ Project-level: `.vscode/mcp.json`.
     "sandbox": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "sandbox-engine@latest", "mcp", "--root", "/path/to/your/project"],
+      "args": ["-y", "nimpbox@latest", "mcp", "--root", "/path/to/your/project"],
       "env": {}
     }
   }
@@ -128,7 +128,7 @@ Config file: `~/.codeium/windsurf/mcp_config.json`.
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
+      "args": ["-y", "nimpbox@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
       "env": {}
     }
   }
@@ -149,7 +149,7 @@ Config file: `~/.continue/config.json`. Add a `mcpServers` array entry.
     {
       "name": "sandbox",
       "command": "npx",
-      "args": ["-y", "sandbox-engine@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
+      "args": ["-y", "nimpbox@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
       "env": {}
     }
   ]
@@ -169,7 +169,7 @@ Cline stores MCP settings in `cline_mcp_settings.json`. Open it from the Cline s
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
+      "args": ["-y", "nimpbox@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
       "env": {},
       "disabled": false,
       "autoApprove": []
@@ -189,7 +189,7 @@ Same format as Cline. Open Roo Code settings → MCP → "Edit MCP Settings".
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
+      "args": ["-y", "nimpbox@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
       "env": {},
       "disabled": false
     }
@@ -209,7 +209,7 @@ Config file: `~/.config/zed/settings.json`. Use the `context_servers` key.
     "sandbox": {
       "command": {
         "path": "npx",
-        "args": ["-y", "sandbox-engine@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
+        "args": ["-y", "nimpbox@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
         "env": {}
       },
       "settings": {}
@@ -232,7 +232,7 @@ extensions:
     cmd: npx
     args:
       - -y
-      - sandbox-engine@latest
+      - nimpbox@latest
       - mcp
       - --root
       - /path/to/your/project
@@ -249,7 +249,7 @@ Install the "MCP Server" plugin or use the built-in AI Assistant MCP support. Th
 
 - Name: `sandbox`
 - Command: `npx`
-- Arguments: `-y sandbox-engine@latest mcp --root /path/to/your/project --auto-start`
+- Arguments: `-y nimpbox@latest mcp --root /path/to/your/project --auto-start`
 - Environment: (empty or your token)
 
 ---
@@ -275,7 +275,7 @@ Config file: `opencode.json` in the project root or `~/.config/opencode/opencode
   "mcp": {
     "sandbox": {
       "type": "local",
-      "command": ["npx", "-y", "sandbox-engine@latest", "mcp", "--root", ".", "--auto-start"],
+      "command": ["npx", "-y", "nimpbox@latest", "mcp", "--root", ".", "--auto-start"],
       "environment": {}
     }
   }
@@ -293,7 +293,7 @@ Add the server in `~/.aws/amazonq/mcp.json`:
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
+      "args": ["-y", "nimpbox@latest", "mcp", "--root", "/path/to/your/project", "--auto-start"],
       "env": {}
     }
   }
@@ -307,13 +307,13 @@ Add the server in `~/.aws/amazonq/mcp.json`:
 Any client that supports stdio MCP can launch the server directly:
 
 ```bash
-npx -y sandbox-engine@latest mcp --root /path/to/your/project --auto-start
+npx -y nimpbox@latest mcp --root /path/to/your/project --auto-start
 ```
 
 Or with a local build:
 
 ```bash
-node /path/to/sandbox-engine/sdk/typescript/dist/mcp/main.js --root /path/to/your/project --auto-start
+node /path/to/nimpbox/sdk/typescript/dist/mcp/main.js --root /path/to/your/project --auto-start
 ```
 
 The server speaks JSON-RPC over stdin/stdout. Logs go to stderr.
@@ -328,7 +328,7 @@ On Windows, run the daemon over loopback TCP. Use the same config shape for any 
 {
   "command": "npx",
   "args": [
-    "-y", "sandbox-engine@latest", "mcp",
+    "-y", "nimpbox@latest", "mcp",
     "--root", "D:\\\\proj\\\\app",
     "--endpoint", "tcp://127.0.0.1:7522",
     "--auto-start",

@@ -224,7 +224,7 @@ export class DaemonController implements DaemonLike {
           throw new McpToolError("DAEMON_UNAVAILABLE", this.unavailableMessage(this.withTail("daemon exited before it became ready")));
         }
       }
-      await delay(250);
+      await delay(50);
     }
     await this.stop();
     throw new McpToolError("DAEMON_UNAVAILABLE", this.unavailableMessage(this.withTail("timed out waiting for daemon PING")));

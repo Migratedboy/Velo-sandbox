@@ -1,6 +1,6 @@
 # MCP server (`sandbox-mcp` / `sb mcp`)
 
-`sandbox-engine` ships a stdio Model Context Protocol (MCP) server. It exposes six tools that let an AI agent run code or commands in copy-on-write sandboxes, inspect changes, commit them, and clean up.
+`nimpbox` ships a stdio Model Context Protocol (MCP) server. It exposes six tools that let an AI agent run code or commands in copy-on-write sandboxes, inspect changes, commit them, and clean up.
 
 For client-specific setup (Claude Desktop, Cursor, VS Code, Windsurf, Continue, Cline, Zed, Goose, JetBrains, and more), see [mcp-clients.md](mcp-clients.md).
 
@@ -177,7 +177,7 @@ Replace `<version>` with the package version you use, and use paths that exist o
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@<version>", "mcp", "--root", "/home/me/projects"],
+      "args": ["-y", "nimpbox@<version>", "mcp", "--root", "/home/me/projects"],
       "env": {
         "SANDBOX_ENGINE_ENDPOINT": "unix:///tmp/sandbox-engine.sock"
       }
@@ -193,7 +193,7 @@ Replace `<version>` with the package version you use, and use paths that exist o
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@<version>", "mcp", "--root", "/home/me/projects", "--auto-start"],
+      "args": ["-y", "nimpbox@<version>", "mcp", "--root", "/home/me/projects", "--auto-start"],
       "env": {}
     }
   }
@@ -208,7 +208,7 @@ Replace `<version>` with the package version you use, and use paths that exist o
     "sandbox": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "sandbox-engine@<version>", "mcp", "--root", "/home/me/projects"],
+      "args": ["-y", "nimpbox@<version>", "mcp", "--root", "/home/me/projects"],
       "env": {
         "SANDBOX_ENGINE_TOKEN": "${input:sandboxToken}"
       }
@@ -226,7 +226,7 @@ Replace `<version>` with the package version you use, and use paths that exist o
       "command": "npx",
       "args": [
         "-y",
-        "sandbox-engine@<version>",
+        "nimpbox@<version>",
         "mcp",
         "--root",
         "D:\\proj\\app",
@@ -252,7 +252,7 @@ The root must be a Windows host path under the allowed root; the SDK maps `D:\pr
       "command": "npx",
       "args": [
         "-y",
-        "sandbox-engine@<version>",
+        "nimpbox@<version>",
         "mcp",
         "--root",
         "D:\\proj\\app",

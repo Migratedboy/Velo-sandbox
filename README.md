@@ -1,13 +1,17 @@
-# sandbox-engine
+# nimpbox
 
 <p align="center">
-  <img src="assets/hero.gif" alt="sandbox-engine animated banner" width="100%">
+  <img src="assets/logo.png" alt="nimpbox logo" width="180">
+</p>
+
+<p align="center">
+  <img src="assets/hero.gif" alt="nimpbox animated banner" width="100%">
 </p>
 
 Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daemon is Go. It ships TypeScript and Python SDKs and an `sb` CLI. The design target is local execution with copy-on-write isolation, strict default security, and millisecond warm-start latency.
 
 **Target platforms:** Linux (native), macOS (Seatbelt), Windows via WSL2.  
-**SDKs:** TypeScript / Node.js (`sdk/typescript`, package `sandbox-engine`, promise-only) and Python (`sdk/python`, synchronous). The npm package also installs the `sb` CLI and the `sandbox-mcp` stdio MCP server.  
+**SDKs:** TypeScript / Node.js (`sdk/typescript`, package `nimpbox`, promise-only) and Python (`sdk/python`, package `nimpbox`, synchronous). The npm package also installs the `sb` CLI and the `sandbox-mcp` stdio MCP server.  
 **Status:** MVP starter. See [Verified vs. not verified](#verified-vs-not-verified) before you rely on it for hostile code.
 
 ---
@@ -192,7 +196,7 @@ GOOS=windows GOARCH=amd64 go build -o build/sandboxd-windows-amd64.exe ./cmd/san
 ```
 
 ```ts
-import { Sandbox } from "sandbox-engine";
+import { Sandbox } from "nimpbox";
 
 const sb = new Sandbox({ workspace: process.cwd(), runtime: "node" });
 const result = await sb.run("const fs = require('node:fs'); fs.writeFileSync('out.txt', 'ok\\n'); console.log('done');");
@@ -225,7 +229,7 @@ export PATH="$HOME/.local/node/bin:$PATH"   # or any Linux Node install
 From Windows Node.js:
 
 ```ts
-import { Sandbox } from "sandbox-engine";
+import { Sandbox } from "nimpbox";
 
 const sb = new Sandbox({
   workspace: "D:\\proj\\app", // SDK maps it to /mnt/d/proj/app
@@ -257,7 +261,7 @@ The daemon requires `/usr/bin/sandbox-exec`. It clones the workspace with `cp -c
 ## SDK API (promise-only)
 
 ```ts
-import { Sandbox, SandboxError } from "sandbox-engine";
+import { Sandbox, SandboxError } from "nimpbox";
 
 const sb = new Sandbox({ workspace: "/path/to/project", runtime: "node" });
 
@@ -491,7 +495,7 @@ Earlier runs with the same tmpfs build gave warm median 1.53–3.24 ms and cold 
 - Cross-builds and cross-vet pass for `linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64`, and `windows/arm64`.
 - macOS end-to-end smoke (`scripts/live-macos-smoke.mjs`) passes on GitHub Actions `macos-latest` (arm64): Bash, Python, and Node runs; piped stdio; network and host-secret blocking; wall-clock timeout; commit and rollback. CI workflow: `.github/workflows/ci.yml`.
 - `sdk/typescript`: `npm run build` and `npm test` pass (including the SDK, `sb` CLI, and MCP unit/stdio tests). `npm pack --dry-run` lists `dist/cli.js`, `dist/mcp/main.js`, and both `sb` and `sandbox-mcp` bin entries.
-- `sdk/python`: 10 unit tests pass on WSL2 Python 3.14.4 with a mock daemon (lifecycle, kill, error mapping, connection error, request timeout, context manager, Windows path mapping, endpoint parsing). `sandbox_engine-0.1.0-py3-none-any.whl` builds with `setuptools.build_meta`, installs with a temporary `pip.pyz` into a clean target, imports from that target, and runs the live filesystem smoke test.
+- `sdk/python`: 10 unit tests pass on WSL2 Python 3.14.4 with a mock daemon (lifecycle, kill, error mapping, connection error, request timeout, context manager, Windows path mapping, endpoint parsing). `nimpbox-0.1.0-py3-none-any.whl` builds with `setuptools.build_meta`, installs with a temporary `pip.pyz` into a clean target, imports from that target, and runs the live filesystem smoke test.
 - Live cgroup v2 enforcement (`scripts/live-cgroup-smoke.py`, WSL2, daemon auto-entered a systemd user scope and created `app.slice/sandbox-engine-1000`): no cgroup warnings; inside the sandbox `cpu.max=25000 100000`, `memory.max=67108864`, `pids.max=64`; a CPU busy loop at 0.25 core used 0.157 s CPU over 0.600 s wall; a 96 MiB allocation under a 64 MiB cap was OOM-killed (exit 137); spawning children stopped at 63 with `pids.max=64`; no cgroup leaves remained after kill.
 - Native Windows launcher (`build/sandboxd-windows-amd64.exe serve`): found sibling `sandboxd-linux-amd64`, launched it in WSL2, entered a delegated cgroup, and served `sb ping` plus Bash runs on `D:\new project\scripts` and the whole `D:\new project` root (with `--timeout-ms 60000`, about 10.7 s) over `tcp://127.0.0.1:7522` from Windows.
 - Windows Node runtime discovery (fresh cache, WSL had only `~/.local/bin/node` symlinked to Windows `node.exe`): the launcher skipped the Windows symlink, downloaded Node.js 22.15.0 for Linux x64 with SHA-256 verification to `~/.local/share/sandbox-engine/node`, and `sb run -r node` plus `scripts/live-node-smoke.mjs` passed from the Windows client. A cached restart found the installed node with no download message. `--wsl-node /home/yash/.local/bin/node` failed fast with a clear error.

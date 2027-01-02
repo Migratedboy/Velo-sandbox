@@ -1,6 +1,10 @@
-# sandbox-engine (Python)
+<p align="center">
+  <img src="../../assets/logo.png" alt="nimpbox logo" width="120">
+</p>
 
-Synchronous Python client for the local `sandboxd` daemon. It uses only the Python standard library.
+# nimpbox (Python)
+
+Synchronous Python client for the local `sandboxd` daemon. It uses only the Python standard library. The PyPI distribution name is `nimpbox`; the import module name stays `sandbox_engine`.
 
 ## Use
 

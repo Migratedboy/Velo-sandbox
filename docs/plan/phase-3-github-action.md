@@ -14,7 +14,7 @@
 Give teams one workflow step that runs sharded sandboxed tests in GitHub Actions:
 
 ```yaml
-- uses: Migratedboy/Velo-sandbox@v1
+- uses: Migratedboy/nimpbox@v1
   with:
     command: node --test
     shards: 4
@@ -119,7 +119,7 @@ docs/
 
 ```yaml
 name: Sandbox Engine Test
-description: Run sharded tests inside sandbox-engine on GitHub Actions
+description: Run sharded tests inside nimpbox on GitHub Actions
 author: Migratedboy
 branding:
   icon: box
@@ -164,7 +164,7 @@ Notes:
 3. resolve release tag/version; resolve platform asset name; resolve CLI command (local mode vs npm)
 4. install:
    - local mode: run `go build -o <tmp>/sandboxd ./cmd/sandboxd` in GITHUB_WORKSPACE; CLI = `node sdk/typescript/dist/cli.js` (build if dist missing: npm ci && npm run build)
-   - normal mode: download daemon asset + SHA256SUMS from release tag; verify sha256; chmod 0755; install npm package into <tmp>/npm (npm install --prefix <tmp>/npm --no-save sandbox-engine@<version>) -> CLI = <tmp>/npm/node_modules/.bin/sb; resolve with node to avoid .cmd issues? On Linux/macOS `.bin/sb` symlink works.
+   - normal mode: download daemon asset + SHA256SUMS from release tag; verify sha256; chmod 0755; install npm package into <tmp>/npm (npm install --prefix <tmp>/npm --no-save nimpbox@<version>) -> CLI = <tmp>/npm/node_modules/.bin/sb; resolve with node to avoid .cmd issues? On Linux/macOS `.bin/sb` symlink works.
 5. generate token (randomBytes(24).toString("hex")) if daemon needs one; always generate per job for loopback TCP
 6. secrets file: if secret names present, read each from process.env (fail with missing name list if missing/empty), write JSON to <tmp>/secrets.json mode 0600 inside 0700 dir
 7. choose free port on 127.0.0.1 (net.createServer listen(0) -> port -> close)
@@ -217,15 +217,15 @@ Resolution algorithm:
    - `version` starts with `v`: use as tag (`v1.2.3`).
    - `version` is semver without `v`: prefix `v`.
    - `version` is major like `1`: query GitHub releases and find newest non-prerelease tag starting `v1.`.
-   - `latest`/empty: follow redirect from `https://github.com/Migratedboy/Velo-sandbox/releases/latest` to get the tag (no API rate limit), or use GitHub API with job token.
-3. Download base: `https://github.com/Migratedboy/Velo-sandbox/releases/download/<tag>/<asset>` and `.../SHA256SUMS`.
+   - `latest`/empty: follow redirect from `https://github.com/Migratedboy/nimpbox/releases/latest` to get the tag (no API rate limit), or use GitHub API with job token.
+3. Download base: `https://github.com/Migratedboy/nimpbox/releases/download/<tag>/<asset>` and `.../SHA256SUMS`.
 4. Retry downloads up to 3 times with short backoff on network errors/5xx. 404 → clear error: version/tag not found or release assets missing.
 5. Verify checksum in Node using `crypto.createHash("sha256")` against the matching line in `SHA256SUMS`; do not rely on `sha256sum`/`shasum` being installed (consistent across Linux/macOS). Mismatch/missing line → fail without executing binary.
 6. Save binary under the temp dir, `chmod 0755`, and execute `--version` as a smoke check.
 
 CLI installation:
 
-- Normal mode: run `npm install --prefix <tmp>/npm --no-save --ignore-scripts sandbox-engine@<version-without-v>` using the runner's npm and Node ≥ 20. Allow `--ignore-scripts` because the package has no install scripts. CLI path: `<tmp>/npm/node_modules/sandbox-engine/dist/cli.js`, invoked with `process.execPath` (node). Verify `sb --version` works. Version must match daemon version; mismatch is an error. (Action checks versions with a clear message; see Phase 5 version alignment.)
+- Normal mode: run `npm install --prefix <tmp>/npm --no-save --ignore-scripts nimpbox@<version-without-v>` using the runner's npm and Node ≥ 20. Allow `--ignore-scripts` because the package has no install scripts. CLI path: `<tmp>/npm/node_modules/nimpbox/dist/cli.js`, invoked with `process.execPath` (node). Verify `sb --version` works. Version must match daemon version; mismatch is an error. (Action checks versions with a clear message; see Phase 5 version alignment.)
 - Local mode (`use-local: true`): build daemon from `GITHUB_WORKSPACE` with Go (runner has Go or use `actions/setup-go` before the action? Hosted runners have Go preinstalled; if `go` missing, error clearly). Build TS SDK if `sdk/typescript/dist/cli.js` is missing (`npm ci` or `npm install` then `npm run build` in `sdk/typescript`). CLI = local `dist/cli.js`. Version check skipped or compared to local package version.
 - CLI invocation: always `process.execPath` + `cliJsPath` so the npm `.bin` shim is not needed.
 

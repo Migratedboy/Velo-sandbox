@@ -5,7 +5,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "sandbox-engine",
+        "nimpbox",
         "--root",
         ".",
         "--auto-start",

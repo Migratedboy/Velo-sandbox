@@ -19,7 +19,7 @@ import type { ToolContext, ToolExtra } from "./types.js";
 
 export function createMcpServer(context: ToolContext, version: string = VERSION): McpServer {
   const server = new McpServer(
-    { name: "sandbox-engine", version },
+    { name: "nimpbox", version },
     {
       instructions: INSTRUCTIONS,
     },

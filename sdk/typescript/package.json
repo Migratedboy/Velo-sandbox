@@ -1,7 +1,7 @@
 {
-  "name": "sandbox-engine",
+  "name": "nimpbox",
   "version": "0.2.1",
-  "description": "Local sub-millisecond ephemeral sandbox engine for AI coding agents",
+  "description": "Nimpbox: local sub-millisecond ephemeral sandbox engine for AI coding agents",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -9,6 +9,7 @@
   "bin": {
     "sb": "dist/cli.js",
     "sandbox-mcp": "dist/mcp/main.js",
+    "nimpbox": "dist/mcp/main.js",
     "sandbox-engine": "dist/mcp/main.js"
   },
   "exports": {

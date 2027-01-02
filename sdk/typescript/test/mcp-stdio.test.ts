@@ -82,7 +82,7 @@ test("MCP stdio server exposes six tools and runs the full sandbox flow via sb m
     const { client } = connected;
     assert.match(client.getInstructions() ?? "", /sandbox_run/);
     assert.match(client.getInstructions() ?? "", /sandbox_commit/);
-    assert.equal(client.getServerVersion()?.name, "sandbox-engine");
+    assert.equal(client.getServerVersion()?.name, "nimpbox");
 
     const tools = await client.listTools();
     assert.deepEqual(

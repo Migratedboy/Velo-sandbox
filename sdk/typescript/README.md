@@ -1,4 +1,8 @@
-# sandbox-engine (TypeScript SDK)
+<p align="center">
+  <img src="../../assets/logo.png" alt="nimpbox logo" width="120">
+</p>
+
+# nimpbox (TypeScript SDK)
 
 Promise-based Node.js client, `sb` CLI, and `sandbox-mcp` stdio MCP server for the local `sandboxd` ephemeral sandbox engine. Works on Linux and macOS with a Unix socket, and on Windows against a WSL2 daemon over loopback TCP.
 
@@ -12,7 +16,7 @@ npm run build
 ## Usage
 
 ```ts
-import { Sandbox } from "sandbox-engine";
+import { Sandbox } from "nimpbox";
 
 const sb = new Sandbox({ workspace: process.cwd(), runtime: "node" });
 const result = await sb.run("const fs = require('node:fs'); fs.writeFileSync('out.txt', 'ok\\n'); console.log('done');");
@@ -63,7 +67,7 @@ Failures reject with `SandboxError { code, message, requestId? }`. Common codes:
 
 ## CLI (`sb`) and MCP server
 
-`npm install -g sandbox-engine` (or `npm link` in this folder) installs `sb` and `sandbox-mcp`. After `npm run build`, run them directly with `node dist/cli.js` and `node dist/mcp/main.js`.
+`npm install -g nimpbox` (or `npm link` in this folder) installs `sb` and `sandbox-mcp`. After `npm run build`, run them directly with `node dist/cli.js` and `node dist/mcp/main.js`.
 
 ```bash
 sb run --workspace . --runtime node "console.log('hello')"

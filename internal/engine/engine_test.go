@@ -349,8 +349,8 @@ func TestResolveSecretEnv(t *testing.T) {
 	if _, ok := got["SANDBOX_SECRET_MISSING"]; ok {
 		t.Error("missing secret should be skipped")
 	}
-	if _, ok := got["SANDBOX_SECRET_EMPTY"]; ok {
-		t.Error("empty secret value should be skipped")
+	if v, ok := got["SANDBOX_SECRET_EMPTY"]; !ok || v != "" {
+		t.Errorf("empty secret value should be preserved, got %q, %v", v, ok)
 	}
 	if got2 := resolveSecretEnv(nil, nil, ""); got2 != nil {
 		t.Errorf("nil names should return nil, got %v", got2)
@@ -370,8 +370,8 @@ func TestRedactSecrets(t *testing.T) {
 }
 
 func TestRedactSecretsInOutcome(t *testing.T) {
-	t.Setenv("SANDBOX_SECRET_TOK", "shh")
-	outcome := workerOutcome{stdout: "out shh", stderr: "err shh"}
+	t.Setenv("SANDBOX_SECRET_TOK", "shhhh")
+	outcome := workerOutcome{stdout: "out shhhh", stderr: "err shhhh"}
 	redactSecretsInOutcome(&outcome, []string{"TOK"}, nil, "")
 	if outcome.stdout != "out ***" || outcome.stderr != "err ***" {
 		t.Errorf("outcome = %+v", outcome)

@@ -429,7 +429,7 @@ Guard cleanup with a once-flag so signals and EOF do not double-run. The MCP ser
 
 - Use the official `@modelcontextprotocol/sdk` TypeScript package, pinned to an exact version in `package.json` dependencies (and lockfile). If the SDK adds a large dependency tree, verify install size and document the decision; do not hand-roll unless the SDK fails Node 20 or Windows tests.
 - Protocol behavior:
-  - `initialize`: return server name `sandbox-engine`, version from package, `instructions` describing the workflow (first `sandbox_run` creates a sandbox; changes are pending until `sandbox_commit`; paths must stay under configured roots; `sandbox_run` accepts code or command), and capabilities `{ tools: {} }` (tools only; no resources/prompts in v1). Echo supported protocol version through the SDK.
+  - `initialize`: return server name `nimpbox`, version from package, `instructions` describing the workflow (first `sandbox_run` creates a sandbox; changes are pending until `sandbox_commit`; paths must stay under configured roots; `sandbox_run` accepts code or command), and capabilities `{ tools: {} }` (tools only; no resources/prompts in v1). Echo supported protocol version through the SDK.
   - `tools/list`: return the six tools with JSON Schema input schemas generated from shared validators (for example zod definitions in `schemas.ts`), annotations, descriptions with defaults/limits, and output schemas where supported.
   - `tools/call`: validate name and arguments strictly. Unknown arguments are rejected. Respect progress tokens and cancellation notifications. Handle concurrent calls (section 7.4).
   - `ping` (MCP-level ping) handled by transport/SDK.
@@ -463,7 +463,7 @@ These examples go into `docs/mcp.md` and the README. Use a pinned version placeh
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@<version>", "mcp", "--root", "/home/me/projects"],
+      "args": ["-y", "nimpbox@<version>", "mcp", "--root", "/home/me/projects"],
       "env": {
         "SANDBOX_ENGINE_ENDPOINT": "unix:///tmp/sandbox-engine.sock"
       }
@@ -479,7 +479,7 @@ These examples go into `docs/mcp.md` and the README. Use a pinned version placeh
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@<version>", "mcp", "--root", "/home/me/projects", "--auto-start"]
+      "args": ["-y", "nimpbox@<version>", "mcp", "--root", "/home/me/projects", "--auto-start"]
     }
   }
 }
@@ -493,7 +493,7 @@ These examples go into `docs/mcp.md` and the README. Use a pinned version placeh
     "sandbox": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "sandbox-engine@<version>", "mcp", "--root", "${workspaceFolder}"],
+      "args": ["-y", "nimpbox@<version>", "mcp", "--root", "${workspaceFolder}"],
       "env": {
         "SANDBOX_ENGINE_ENDPOINT": "unix:///tmp/sandbox-engine.sock"
       }
@@ -511,7 +511,7 @@ Start the Windows launcher first (token in WSLENV), then configure:
   "mcpServers": {
     "sandbox": {
       "command": "cmd",
-      "args": ["/c", "npx", "-y", "sandbox-engine@<version>", "mcp", "--root", "D:\\projects"],
+      "args": ["/c", "npx", "-y", "nimpbox@<version>", "mcp", "--root", "D:\\projects"],
       "env": {
         "SANDBOX_ENGINE_ENDPOINT": "tcp://127.0.0.1:7522",
         "SANDBOX_ENGINE_TOKEN": "<token>"
@@ -529,7 +529,7 @@ Windows with auto-start:
     "sandbox": {
       "command": "cmd",
       "args": [
-        "/c", "npx", "-y", "sandbox-engine@<version>", "mcp",
+        "/c", "npx", "-y", "nimpbox@<version>", "mcp",
         "--root", "D:\\projects", "--auto-start",
         "--daemon-bin", "D:\\tools\\sandboxd-windows-amd64.exe"
       ]

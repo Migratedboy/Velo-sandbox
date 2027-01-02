@@ -116,7 +116,7 @@ func snapshotTree(root string) (map[string]treeEntry, error) {
 	}
 
 	// Worker pool for parallel Lstat/Readlink. Size tuned for I/O-bound walks.
-	const workers = 16
+	const workers = 32
 	jobs := make(chan pending, len(pendingList))
 	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {

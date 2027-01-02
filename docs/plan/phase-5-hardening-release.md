@@ -241,10 +241,10 @@ Add/extend benchmarks and record real numbers in docs (never claim unmeasured sp
 
 ### Step 4 — Post-release verification
 
-1. On a fresh machine/temp dir: install `sandbox-engine@1.0.0` from npm; verify `sb --version`, `sb mcp --help`, `sb doctor --run` against installed/daemon binary.
-2. Verify `pip install sandbox-engine==1.0.0` and import/run mock test.
+1. On a fresh machine/temp dir: install `nimpbox@1.0.0` from npm; verify `sb --version`, `sb mcp --help`, `sb doctor --run` against installed/daemon binary.
+2. Verify `pip install nimpbox==1.0.0` and import/run mock test.
 3. Download each release asset from GitHub Release URL; verify `SHA256SUMS`; run `--version` (and smoke where executable).
-4. In a separate public test repo, add workflow using `Migratedboy/Velo-sandbox@v1` (or exact `v1.0.0`), test pass/fail/artifact/summary/cleanup; commit a change to the action matrix? Verify fork PR path if possible.
+4. In a separate public test repo, add workflow using `Migratedboy/nimpbox@v1` (or exact `v1.0.0`), test pass/fail/artifact/summary/cleanup; commit a change to the action matrix? Verify fork PR path if possible.
 5. Connect one real MCP client to the published npm package and run the six-tool flow.
 6. Tag `v1` (moving major) only after `v1.0.0` smoke passes, or document whether `v1` is supported.
 7. Update GitHub Release notes with install snippets and known limitations.
@@ -257,7 +257,7 @@ Add/extend benchmarks and record real numbers in docs (never claim unmeasured sp
 
 ### Rollback plan
 
-- npm: `npm deprecate sandbox-engine@1.0.0 "broken: use 1.0.1"` and publish fix; `npm unpublish` only per registry policy window.
+- npm: `npm deprecate nimpbox@1.0.0 "broken: use 1.0.1"` and publish fix; `npm unpublish` only per registry policy window.
 - PyPI: yank release; publish fixed version.
 - GitHub Release: mark prerelease / remove bad assets; publish fixed tag; never move already-consumed tags. Action `@v1` updates only to verified releases.
 - Docs: revert to previous release notes; post issue with workaround.

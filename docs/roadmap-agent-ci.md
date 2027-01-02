@@ -8,7 +8,7 @@ Execution plans: [five phase documents](plan/README.md) with task-level steps, i
 
 ## 1. Why this matters
 
-`sandbox-engine` already gives developers a fast local sandbox with copy-on-write files, warm runtimes, clean environments, secrets handling, and network allow lists. Two gaps block wider use:
+`nimpbox` already gives developers a fast local sandbox with copy-on-write files, warm runtimes, clean environments, secrets handling, and network allow lists. Two gaps block wider use:
 
 1. **Coding agents cannot use it directly.** Agents speak the Model Context Protocol (MCP). Today they would need custom code to call the SDK.
 2. **CI teams cannot adopt it in one step.** There is no packaged GitHub Action, and test suites run in one serial sandbox instead of using the engine's parallelism.
@@ -180,7 +180,7 @@ Example client config (Claude Desktop, Cursor, VS Code, and similar):
   "mcpServers": {
     "sandbox": {
       "command": "npx",
-      "args": ["-y", "sandbox-engine@1", "mcp", "--root", "/path/to/projects"],
+      "args": ["-y", "nimpbox@1", "mcp", "--root", "/path/to/projects"],
       "env": {
         "SANDBOX_ENGINE_ENDPOINT": "unix:///tmp/sandbox-engine.sock"
       }
@@ -266,7 +266,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - uses: Migratedboy/Velo-sandbox@v1
+      - uses: Migratedboy/nimpbox@v1
         with:
           command: node --test
           shards: 4
@@ -310,7 +310,7 @@ Outputs: `result` (`passed` or `failed`), `report-path`, and `daemon-log` (path 
 Steps inside the composite action:
 
 1. Detect OS and architecture. v1 supports Linux x64/arm64 and macOS x64/arm64.
-2. Install `sandbox-engine` CLI from npm at the requested version (or use `use-local: true` for this repository's own CI and action development).
+2. Install `nimpbox` CLI from npm at the requested version (or use `use-local: true` for this repository's own CI and action development).
 3. Download the matching `sandboxd` binary from GitHub Releases. Verify SHA-256 against the release checksums file. Fall back to a clear error that names the missing asset.
 4. Create a temporary directory with mode `0700`. Generate a random per-job token. Write a secrets JSON file (mode `0600`) only when `secrets` is set, reading values from runner env. Never echo values.
 5. Start the daemon in the background on a free loopback TCP port (or `tcp://127.0.0.1:7522` if free). Send logs to a temp file. Wait for `PING` with a bounded retry loop (for example 30 seconds). On startup failure, print the daemon log and fail fast.
