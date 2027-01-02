@@ -168,7 +168,7 @@ export function parseChecksums(text) {
     if (!trimmed) continue;
     const m = trimmed.match(/^([0-9a-fA-F]{64})\s+(.+)$/);
     if (!m) continue;
-    map.set(m[2].trim(), m[1].toLowerCase());
+    map.set(m[2].trim().replace(/^\*/, ""), m[1].toLowerCase());
   }
   return map;
 }
