@@ -169,7 +169,11 @@ async function installNormal(inputs) {
   const npmDir = path.join(inputs.tempDir, "npm");
   await fsp.mkdir(npmDir, { recursive: true });
   const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
-  const npm = spawnSync(npmCmd, ["install", "--prefix", npmDir, "--no-save", "--ignore-scripts", `nimpbox@${versionNoV}`], {
+  const tarballName = `nimpbox-${versionNoV}.tgz`;
+  const tarballPath = path.join(inputs.tempDir, tarballName);
+  const tarballBuf = await download(`${base}/${tarballName}`, tarballPath);
+  lib.verifyChecksum(tarballName, tarballBuf, checksums);
+  const npm = spawnSync(npmCmd, ["install", "--prefix", npmDir, "--no-save", "--ignore-scripts", tarballPath], {
     stdio: "pipe",
     encoding: "utf8",
     shell: process.platform === "win32",
