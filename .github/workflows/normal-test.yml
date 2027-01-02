@@ -3,6 +3,9 @@ on: workflow_dispatch
 jobs:
   linux-normal:
     runs-on: ubuntu-latest
+    container:
+      image: golang:1.23-bookworm
+      options: --privileged
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
