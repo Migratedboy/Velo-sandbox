@@ -35,11 +35,50 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 ## Documentation
 
 - [Features (complete list)](docs/features.md)
+
+### SDKs
 - [TypeScript SDK](sdk/typescript/README.md)
 - [Python SDK](sdk/python/README.md)
-- [Parallel test runner (`sb test`)](docs/testing.md)
-- [MCP server (`sandbox-mcp` / `sb mcp`)](docs/mcp.md)
-- [MCP client setup for every AI coding agent](docs/mcp-clients.md)
+
+### Core engine
+- [IPC protocol](docs/ipc-protocol.md)
+- [Daemon flags and environment](docs/daemon-flags.md)
+- [Isolation (Linux)](docs/isolation.md)
+- [Copy-on-write filesystem](docs/cow-filesystem.md)
+- [Pre-warmed process pool](docs/warm-pool.md)
+- [Runtimes](docs/runtimes.md)
+- [Volumes](docs/volumes.md)
+- [Secrets](docs/secrets.md)
+- [Streaming output](docs/streaming.md)
+- [Selective network (`networkAllow`)](docs/network-allow.md)
+- [Windows / WSL2](docs/windows-wsl.md)
+- [macOS backend](docs/macos.md)
+- [Host-conflict detection](docs/conflict-detection.md)
+- [Idle session reaper](docs/idle-reaper.md)
+- [Audit logging](docs/audit-log.md)
+- [Degraded filesystem fallback](docs/degraded-fs.md)
+- [cgroup v2 delegation](docs/cgroups.md)
+- [Security model](docs/security-model.md)
+- [Performance measurements](docs/performance.md)
+
+### Parallel test runner (`sb test`)
+- [Overview](docs/testing.md)
+- [Target discovery and sharding](docs/sharding-discovery.md)
+- [Shard environment](docs/sharding-env.md)
+- [Reports](docs/sharding-reports.md)
+- [Policy and roots](docs/sharding-policy.md)
+
+### MCP server (`sandbox-mcp` / `sb mcp`)
+- [Overview](docs/mcp.md)
+- [Client setup](docs/mcp-clients.md)
+- [Policy flags and path checks](docs/mcp-policy.md)
+- [Auto-start and shutdown](docs/mcp-autostart.md)
+- [Cancellation](docs/mcp-cancellation.md)
+- [Session ownership](docs/mcp-sessions.md)
+- [Structured output and progress](docs/mcp-progress.md)
+
+### CI and roadmap
+- [GitHub Action](docs/github-action.md)
 - [Roadmap: agent and CI integrations](docs/roadmap-agent-ci.md)
 - [Phase plans: five implementation documents](docs/plan/README.md)
 - [Live smoke, benchmark, and stress scripts](scripts/)
