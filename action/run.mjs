@@ -135,21 +135,35 @@ async function resolveTag(version) {
 }
 
 async function installNormal(inputs) {
-  const platform = lib.resolvePlatform(process.platform, process.arch);
   const tag = await resolveTag(inputs.version);
   const versionNoV = tag.replace(/^v/, "");
   const base = `https://github.com/Migratedboy/nimpbox/releases/download/${tag}`;
-  const assetName = platform.asset;
-  const daemonPath = path.join(inputs.tempDir, assetName);
   const checksumsPath = path.join(inputs.tempDir, "SHA256SUMS");
   const sumsBuf = await download(`${base}/SHA256SUMS`, checksumsPath);
   const sumsText = sumsBuf.toString("utf8");
   const checksums = lib.parseChecksums(sumsText);
-  const binBuf = await download(`${base}/${assetName}`, daemonPath);
-  lib.verifyChecksum(assetName, binBuf, checksums);
-  await fsp.chmod(daemonPath, 0o755);
+  let daemonPath;
+  if (process.platform === "win32") {
+    const winAsset = "sandboxd-windows-amd64.exe";
+    const linuxAsset = "sandboxd-linux-amd64";
+    daemonPath = path.join(inputs.tempDir, winAsset);
+    const winBuf = await download(`${base}/${winAsset}`, daemonPath);
+    lib.verifyChecksum(winAsset, winBuf, checksums);
+    await fsp.chmod(daemonPath, 0o755);
+    const linuxPath = path.join(inputs.tempDir, linuxAsset);
+    const linuxBuf = await download(`${base}/${linuxAsset}`, linuxPath);
+    lib.verifyChecksum(linuxAsset, linuxBuf, checksums);
+    await fsp.chmod(linuxPath, 0o755);
+  } else {
+    const platform = lib.resolvePlatform(process.platform, process.arch);
+    const assetName = platform.asset;
+    daemonPath = path.join(inputs.tempDir, assetName);
+    const binBuf = await download(`${base}/${assetName}`, daemonPath);
+    lib.verifyChecksum(assetName, binBuf, checksums);
+    await fsp.chmod(daemonPath, 0o755);
+  }
   // smoke check
-  const smoke = spawnSync(daemonPath, ["version"], { encoding: "utf8" });
+  const smoke = spawnSync(daemonPath, ["version"], { encoding: "utf8", shell: process.platform === "win32" });
   if (smoke.status !== 0) throw new Error(`daemon smoke check failed: ${smoke.stderr || smoke.stdout}`);
   // npm install
   const npmDir = path.join(inputs.tempDir, "npm");
