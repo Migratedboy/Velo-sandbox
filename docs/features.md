@@ -119,6 +119,8 @@ See [docs/mcp.md](mcp.md) and [docs/mcp-clients.md](mcp-clients.md).
 - [sharding-env.md](sharding-env.md) – shard environment variables.
 - [sharding-reports.md](sharding-reports.md) – reports.
 - [sharding-policy.md](sharding-policy.md) – policy and roots.
+- [sharding-options.md](sharding-options.md) – options.
+- [sharding-execution.md](sharding-execution.md) – execution and cleanup.
 - [mcp.md](mcp.md) – MCP server.
 - [mcp-policy.md](mcp-policy.md) – policy flags and path checks.
 - [mcp-autostart.md](mcp-autostart.md) – auto-start and shutdown.

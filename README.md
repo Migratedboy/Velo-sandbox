@@ -63,8 +63,10 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 
 ### Parallel test runner (`sb test`)
 - [Overview](docs/testing.md)
+- [Options](docs/sharding-options.md)
 - [Target discovery and sharding](docs/sharding-discovery.md)
 - [Shard environment](docs/sharding-env.md)
+- [Execution and cleanup](docs/sharding-execution.md)
 - [Reports](docs/sharding-reports.md)
 - [Policy and roots](docs/sharding-policy.md)
 
