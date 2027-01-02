@@ -360,8 +360,17 @@ function readOnlyFailedTargets(file: string, workspace: string, command: string[
   if (!parsed || parsed.schemaVersion !== 1 || !Array.isArray(parsed.shardResults)) {
     throw new TestCliError(`--only-failed report is not a schema version 1 report: ${file}`);
   }
-  if (parsed.workspace && path.resolve(parsed.workspace) !== workspace) {
-    throw new TestCliError("--only-failed report workspace does not match --workspace");
+  if (parsed.workspace) {
+    const canonical = (value: string): string => {
+      try {
+        return fs.realpathSync(value);
+      } catch {
+        return path.resolve(value);
+      }
+    };
+    if (canonical(parsed.workspace) !== canonical(workspace)) {
+      throw new TestCliError("--only-failed report workspace does not match --workspace");
+    }
   }
   if (Array.isArray(parsed.command) && JSON.stringify(parsed.command) !== JSON.stringify(command)) {
     throw new TestCliError("--only-failed report command does not match the current command");
