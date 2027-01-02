@@ -107,7 +107,7 @@ func setupLinuxChild(cfg *linuxChildConfig) error {
 		escapeOverlayOption(cfg.Work),
 	)
 	if err := syscall.Mount("overlay", cfg.Merged, "overlay", syscall.MS_NOSUID|syscall.MS_NODEV, overlayOpts); err != nil {
-		return fmt.Errorf("mount overlay: %w", err)
+		return fmt.Errorf("mount overlay: %w\nThis runner does not support overlay mounts in a user namespace. Use a self-hosted Linux runner with unprivileged user namespaces and overlayfs, or a privileged container.", err)
 	}
 	helperDebug("overlay ok")
 

@@ -9,6 +9,25 @@ on:
 jobs:
   linux-pass:
     runs-on: ubuntu-latest
+    container:
+      image: golang:1.22-bookworm
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: ./
+        with:
+          command: node --test
+          workspace: examples/task-cli
+          shards: 2
+          report: junit
+          report-path: sb-report.xml
+          use-local: true
+
+  macos-pass:
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,8 +45,8 @@ jobs:
           report-path: sb-report.xml
           use-local: true
 
-  macos-pass:
-    runs-on: macos-latest
+  windows-pass:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
