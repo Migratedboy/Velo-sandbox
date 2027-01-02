@@ -45,3 +45,26 @@ jobs:
           report-path: sb-report.xml
           use-local: true
 
+  windows-pass:
+    runs-on: windows-latest
+    steps:
+      - name: Install WSL2 Ubuntu
+        shell: powershell
+        run: |
+          wsl --install -d Ubuntu
+          wsl -d Ubuntu -- echo "WSL_OK"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - uses: ./
+        with:
+          command: node --test
+          workspace: examples/task-cli
+          shards: 2
+          report: junit
+          report-path: sb-report.xml
+          use-local: true
