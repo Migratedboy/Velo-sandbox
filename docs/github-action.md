@@ -45,4 +45,4 @@ Secrets are read from environment variables by name. Fork pull requests do not r
 
 ## Runner requirements
 
-Linux runners need unprivileged user namespaces and overlayfs. macOS runners use the Seatbelt backend.
+Linux runners need unprivileged user namespaces and overlayfs mounts inside a user namespace. Standard GitHub-hosted `ubuntu-latest` runners may deny overlay mounts; use a self-hosted runner or a privileged container in that case. macOS runners use the Seatbelt backend.
