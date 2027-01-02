@@ -11,4 +11,5 @@ jobs:
           Invoke-WebRequest -Uri "https://cloud-images.ubuntu.com/wsl/jammy/current/ubuntu-jammy-wsl-amd64-ubuntu22.04lts.rootfs.tar.gz" -OutFile "$env:RUNNER_TEMP\\ubuntu.tar.gz"
           New-Item -ItemType Directory -Force -Path C:\wsl\ubuntu | Out-Null
           wsl --import Ubuntu C:\wsl\ubuntu "$env:RUNNER_TEMP\\ubuntu.tar.gz" --version 2
+          wsl --set-default Ubuntu
           wsl -d Ubuntu -- echo "WSL_OK"
