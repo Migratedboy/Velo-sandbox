@@ -5,6 +5,9 @@ import process from "node:process";
 import { Sandbox } from "../sandbox.js";
 import { CommandBuildError, buildCommandProgram, normalizeRuntimeName } from "../testing/wrappers.js";
 import { discoverTargets, normalizePattern, compareByteOrder, TestingError } from "../testing/discover.js";
+import { buildCliPolicy } from "../testing/policy-adapter.js";
+import { resolveWorkspace, validateVolumes } from "../mcp/policy.js";
+import { McpToolError } from "../mcp/policy.js";
 import { planShards, validateShards } from "../testing/plan.js";
 import { isReservedEnvName, parseEnvAssignments, ENV_NAME } from "../testing/env.js";
 import { renderJson, renderJUnit, renderText, writeFileAtomic } from "../testing/reporters.js";
@@ -431,14 +434,20 @@ export async function testCommand(argv: string[]): Promise<number> {
     }
     for (const pattern of opts.files) normalizePattern(pattern);
 
-    const workspace = path.resolve(opts.workspace ?? process.cwd());
-    let workspaceStat: fs.Stats;
+    const workspaceInput = opts.workspace ?? process.cwd();
+    const policy = buildCliPolicy([workspaceInput, ...opts.volumes.map((volume) => volume.hostPath)]);
+    let workspace: string;
     try {
-      workspaceStat = fs.statSync(workspace);
-    } catch {
-      throw new TestCliError(`workspace not found: ${workspace}`);
+      workspace = resolveWorkspace(policy, workspaceInput);
+    } catch (err) {
+      throw new TestCliError(err instanceof McpToolError ? `${err.code}: ${err.message}` : String(err));
     }
-    if (!workspaceStat.isDirectory()) throw new TestCliError(`workspace is not a directory: ${workspace}`);
+    try {
+      const validated = validateVolumes(policy, opts.volumes);
+      if (validated) opts.volumes = validated;
+    } catch (err) {
+      throw new TestCliError(err instanceof McpToolError ? `${err.code}: ${err.message}` : String(err));
+    }
 
     let shards = opts.shards ?? 1;
     let targets: string[];
@@ -633,8 +642,8 @@ export async function testCommand(argv: string[]): Promise<number> {
     }
     return report.exitCode;
   } catch (err) {
-    if (err instanceof TestingError || err instanceof TestCliError || err instanceof CommandBuildError) {
-      const code = err instanceof TestingError ? `${err.code}: ` : "";
+    if (err instanceof TestingError || err instanceof TestCliError || err instanceof CommandBuildError || err instanceof McpToolError) {
+      const code = err instanceof McpToolError ? `${err.code}: ` : err instanceof TestingError ? `${err.code}: ` : "";
       process.stderr.write(`sb test: ${code}${err.message}\n`);
     } else if (err instanceof Error) {
       process.stderr.write(`sb test: ${err.message}\n`);
