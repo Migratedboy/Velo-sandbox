@@ -24,7 +24,8 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 - **Pre-warmed process pool** – after a run, the engine prepares one idle runtime worker for the same runtime, working directory, and limits. Idle workers are already started and blocked on stdin (`read(2)`), so they use no CPU. A request that finds one has `warmHit: true`.
 - **macOS backend** – `sandbox-exec` Seatbelt profile with a writable APFS clone (`cp -cR`, fallback `cp -R`) and the same snapshot diff/commit/warm-pool logic.
 - **Windows path** – `sandboxd.exe serve` launches and supervises the Linux daemon inside WSL2. It finds a sibling `sandboxd-linux-<arch>` binary (or `--wsl-binary`), finds or installs a real Linux Node.js for the Node runtime, passes the token through `WSLENV`, maps a Windows `--state-dir` to `/mnt/<drive>`, and exposes the daemon on `tcp://127.0.0.1:7522` through WSL2 localhost forwarding. Windows SDKs and the CLI map `D:\proj\app` to `/mnt/d/proj/app` and `\\wsl.localhost\Ubuntu\...` to `/...`.
-- **TypeScript SDK + `sb` CLI** – lazy sandbox creation, `run`, `diff`, `commit`, `kill`, typed results, mapped `SandboxError`, Windows/WSL path mapping, and mock-daemon tests. The npm package installs `sb` (`sb run`, `sb ping`, `sb mcp`) and `sandbox-mcp`.
+- **TypeScript SDK + `sb` CLI** – lazy sandbox creation, `run`, `diff`, `commit`, `kill`, typed results, mapped `SandboxError`, Windows/WSL path mapping, and mock-daemon tests. The npm package installs `sb` (`sb run`, `sb ping`, `sb test`, `sb mcp`) and `sandbox-mcp`.
+- **Parallel test runner (`sb test`)** – discovers Node and Python test files, splits targets across `--shards N` parallel sandboxes, sets `SB_SHARD_*` env vars, and writes text, JSON, or JUnit reports. Supports `--fail-fast`, timeouts, retries, `--only-failed`, `--dry-run`, `--plan-json`, and signal cleanup. Tests never commit. See [docs/testing.md](docs/testing.md).
 - **MCP server (stdio)** – six tools: `sandbox_run` (code or safe command mode), `sandbox_diff`, `sandbox_commit`, `sandbox_kill`, `sandbox_list`, and `sandbox_ping`. Includes workspace-root policy, read-only/network/volume flags, session ownership, per-sandbox FIFO queues, cancellation, throttled progress, result bounds, optional auto-start with cleanup, and additive daemon `PING.runtimes`. See [docs/mcp.md](docs/mcp.md).
 - **Python SDK** – synchronous standard-library client with the same operations, snake_case dataclasses, context-manager cleanup, Windows/WSL path mapping, and mock-daemon tests (`sdk/python`).
 - **Newer features** – persistent volumes (`volumes`), secrets injection (`secrets` + `--secrets-file`, values redacted to `***`), streaming output (`runStream`), selective network (`networkAllow`), and additional runtimes (`ruby`, `php`, `go`, `rust`, `java`).
@@ -35,6 +36,7 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 
 - [TypeScript SDK](sdk/typescript/README.md)
 - [Python SDK](sdk/python/README.md)
+- [Parallel test runner (`sb test`)](docs/testing.md)
 - [MCP server (`sandbox-mcp` / `sb mcp`)](docs/mcp.md)
 - [MCP client setup for every AI coding agent](docs/mcp-clients.md)
 - [Roadmap: agent and CI integrations](docs/roadmap-agent-ci.md)
@@ -416,6 +418,8 @@ sb ping --endpoint tcp://127.0.0.1:7522 --token "$SANDBOX_ENGINE_TOKEN"
 ```
 
 `sb run` reads code from `-c/--code`, `--file PATH`, positional arguments, or stdin. It writes runtime stdout and stderr through, and discards changes unless `--commit` is set. `--json` prints `{ "run": ..., "commit": ... }` with `commit: null` on discard. The exit code is the runtime exit code; client or daemon errors exit 2. Run `sb help` for options. From Git Bash with a WSL POSIX path, prefix `MSYS_NO_PATHCONV=1` or pass a Windows drive path.
+
+`sb test -w . --shards 4 -- node --test` runs tests in parallel sandboxes and prints a summary. Use `--reporter json|junit --output FILE` for machine-readable reports. See [docs/testing.md](docs/testing.md).
 
 ### MCP server
 

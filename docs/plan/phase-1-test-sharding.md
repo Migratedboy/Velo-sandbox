@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Duration | 8–10 working days |
-| Depends on | CLI subcommand shell from Phase 4, WP 4.1 (can be stubbed as `sb test` entry first) |
+| Depends on | Existing single-file CLI in `sdk/typescript/src/cli.ts` (Phase 4 refactor not required; add `sb test` like `sb mcp`); Phase 2 MCP is complete and already consumes `src/testing/wrappers.ts` |
 | Unlocks | Phase 3 (Action runs `sb test`), docs and CI dogfooding |
 | Deliverable | Working `sb test --shards N` on Linux, macOS, and Windows/WSL2 |
 
@@ -15,9 +15,11 @@ Add a test runner subcommand to the `sb` CLI. It runs an existing test command i
 
 No daemon protocol change is needed. Each shard uses the existing TypeScript SDK and creates its own sandbox session.
 
+Runtime command wrappers already exist in `src/testing/wrappers.ts` and are used by the completed MCP server command mode. Phase 1 reuses them and must not break their exported API (`buildCommandProgram(runtime, argv)`, `parseShellWords`, `normalizeRuntimeName`).
+
 Out of scope for this phase:
 
-- MCP server and GitHub Action (Phase 2 and Phase 3).
+- GitHub Action (Phase 3). The MCP server (Phase 2) is complete and already uses the wrapper generator; keep its exports stable.
 - Remote or multi-machine shards.
 - Per-test parsing for every test framework. JUnit v1 reports one testcase per shard (see section 7).
 - Committing changes from a test run. Tests never modify the host workspace.
@@ -27,6 +29,7 @@ Out of scope for this phase:
 ## 2. Deliverables
 
 - [ ] `sb test [options] [--] <command...>` works; `--shards N` runs N parallel sandboxes.
+- [ ] `sb test` is wired into `cli.ts` dispatch and help (Phase 4 refactor optional).
 - [ ] Node and Python target presets plus repeatable `--files GLOB`; duplicate and out-of-workspace paths rejected.
 - [ ] Deterministic round-robin shard plan (sorted targets, shard `i` gets indexes `i, i+N, ...`).
 - [ ] `SB_SHARD_INDEX`, `SB_SHARD_TOTAL`, and `SB_TEST_TARGETS` set in every shard; user values for these names rejected.
@@ -34,6 +37,12 @@ Out of scope for this phase:
 - [ ] Runtime command wrappers for Node, Python, Bash, Ruby, PHP, Go, Rust, and Java.
 - [ ] Text, JSON, and JUnit reporters; `--output FILE`; `--summary-json FILE`.
 - [ ] Per-shard timeout and process cleanup; Ctrl+C and SIGTERM kill every sandbox and leave no workers behind.
+- [ ] `--max-parallel N` (cap concurrent shards separately from `--shards`), `--dry-run` (print plan only), and `--plan-json FILE` (export shard plan for external orchestrators).
+- [ ] `--retry N` and `--only-failed FILE` for re-running failed or flaky shards from a prior report.
+- [ ] Optional auto-compute of `--shards` from available CPU and memory when the flag is omitted.
+- [ ] `runTestSuite` stays free of CLI side effects (`process.exit`, global signal handlers, console output) so it can back a future MCP `sandbox_test` tool.
+- [ ] Reuse the completed MCP policy module for `--files`, `--volume`, and `--workspace` validation where practical.
+- [ ] Define a per-test reporter adapter interface now (v1 stays shard-level).
 - [ ] Unit tests, mock-daemon CLI tests, live Linux/WSL2 and Windows-launcher tests, and docs.
 
 ---
@@ -44,7 +53,9 @@ Existing pieces to reuse:
 
 - `sdk/typescript/src/sandbox.ts`: `Sandbox` with `run`, `runStream`, `diff`, `commit`, `kill`; Windows/WSL path mapping.
 - `sdk/typescript/src/client.ts`: endpoint parsing, framed JSON requests.
-- `sdk/typescript/src/cli.ts`: single-file CLI (`sb run`, `sb ping`).
+- `sdk/typescript/src/cli.ts`: single-file CLI (`sb run`, `sb ping`, `sb mcp`). Add `sb test` dispatch and help here (Phase 4 refactor optional).
+- `sdk/typescript/src/testing/wrappers.ts`: already implemented for MCP command mode. Reuse; do not change its exported signatures incompatibly. Add shell-line helpers only if needed.
+- `sdk/typescript/src/mcp/policy.ts`: completed in Phase 2. Reuse its root canonicalization and path checks for `--files`, `--volume`, and `--workspace` validation where practical (optional bridge).
 - `internal/engine/runtime.go`: runtimes accept **code on stdin**, not command arguments:
   - `node -`, `python3 -`, `bash --noprofile --norc -s`, `ruby -`, `php`
   - `go`, `rust`, `java` are file-based: source on stdin, compiled and run through `/bin/sh -c`.
@@ -77,6 +88,7 @@ Rules:
 - The command must not be empty. Missing command is a CLI error (exit 2).
 - Command arguments are passed as an argv array. No host shell is involved. `--shell` opts into `/bin/sh -c` inside the sandbox only.
 - `--commit` is not a valid `sb test` option. Tests always discard changes. If a user passes it, fail with `unknown option: --commit` and a hint that tests never commit.
+- `--dry-run` validates and discovers targets, prints the shard plan (targets per shard), and exits 0 without creating a sandbox.
 
 ### 4.2 Options
 
@@ -85,7 +97,12 @@ Rules:
 | `-w, --workspace DIR` | current directory | Host workspace. Translated on Windows by the SDK. |
 | `-r, --runtime NAME` | `node` | Runtime for wrapper execution. All built-in runtimes supported. |
 | `--cwd DIR` | `.` | Working directory inside the workspace. |
-| `--shards N` | `1` | Parallel shard count, integer 1–64. |
+| `--shards N` | auto (see note) | Parallel shard count, integer 1–64. If omitted, compute from available CPU and memory (optional enhancement; default 1 if detection fails). |
+| `--max-parallel N` | `--shards` value | Cap concurrent shard runs separately from the shard count. Useful on small machines. |
+| `--dry-run` | off | Print the shard plan (targets per shard) and exit without running. |
+| `--plan-json FILE` | none | Write the shard plan as JSON for external orchestrators (e.g. Phase 3 Action). |
+| `--retry N` | `0` | Re-run failed shards up to N times (for flaky tests). |
+| `--only-failed FILE` | none | Run only the shards marked failed in a prior report JSON. |
 | `--files GLOB` | preset | Repeatable target glob relative to the workspace. Replaces the runtime preset. |
 | `--no-targets` | off | Do not replace `{targets}` or append targets to the command. Still sets env vars. |
 | `--shell` | off | Run command through `/bin/sh -c` inside the sandbox with shell-quoted args and targets. |
@@ -253,15 +270,19 @@ Examples:
 
 ### 7.1 Runtime command wrappers
 
-The daemon executes code, not argv. Add `src/testing/wrappers.ts`:
+The daemon executes code, not argv. Use the existing `src/testing/wrappers.ts` (already shipped for MCP):
 
 ```ts
-export interface CommandSpec {
-  argv: string[];        // command + args, already with targets resolved
-  shell: boolean;        // wrap with /bin/sh -c inside sandbox
-}
-export function buildCommandProgram(runtime: string, command: CommandSpec): string;
+// Stable API already used by MCP command mode (do not change signatures):
+export function buildCommandProgram(runtime: string, argv: string[]): string;
+export function parseShellWords(input: string): string[];
+export function normalizeRuntimeName(runtime: string): string;
 ```
+
+`--shell` does not add a flag to `buildCommandProgram`. Instead, `sb test` builds one argv entry
+`["/bin/sh", "-c", <quoted line>]`, where `<quoted line>` is the shell-quoted combination of the
+resolved command args and targets, then calls `buildCommandProgram(runtime, argv)`.
+If a helper is needed for that quoting, add it alongside the existing exports without changing them.
 
 Wrapper behavior:
 
@@ -302,7 +323,7 @@ Details:
 - One `Sandbox` per shard. Do not share a `sandboxId` between shards.
 - Each shard resolves its workspace to the same host directory. Linux uses one overlay lowerdir per session; macOS uses APFS clones.
 - `--shards 1` uses the same code path (one shard, no special case needed beyond skipping the parallel scheduler).
-- Parallel scheduler: start up to N shard tasks at once (all non-empty shards). Keep results indexed by shard index regardless of completion order.
+- Parallel scheduler: start up to `--max-parallel` shard tasks at once (default: shard count). Keep results indexed by shard index regardless of completion order.
 - Text mode streams output with `runStream`; JSON/JUnit modes use `run` (buffered) so reporter stdout stays clean. Both paths return the full accumulated stdout/stderr.
 - Throw/timeout handling per shard:
   - `RunResult.timedOut === true`: mark shard failed with `timedOut: true`.
@@ -330,6 +351,12 @@ Details:
   - On normal completion, remove handlers.
   - `finally` blocks still kill each sandbox if a shard fails or throws.
 - Bound cleanup: `Promise.allSettled` of kills, each with its own SDK timeout; do not hang forever if the daemon is unreachable.
+
+### 7.6 Retry and partial runs
+
+- `--retry N`: re-run only shards that failed (exit code 1) up to N extra times; keep the best (first success) result.
+- `--only-failed FILE`: read a prior report JSON and run only shards whose `ok` is false; requires the same workspace and command.
+- Retry and partial runs still respect `--fail-fast` and signal handling.
 
 ### 7.5 Stream prefixing (text mode)
 
@@ -363,6 +390,7 @@ When multiple shards stream:
       "index": 0,
       "total": 4,
       "targets": ["test/a.test.js"],
+      "resolvedCommand": ["node", "--test", "test/a.test.js"],
       "skipped": false,
       "cancelled": false,
       "ok": true,
@@ -386,7 +414,7 @@ Rules:
 - `exitCode` at the top is 0, 1, or 2 according to section 4.3. Signal exits do not write a final report unless cleanup finishes and a report is still possible; document best effort.
 - Error shards include `error: { code, message }`.
 - Keep stdout/stderr strings exactly as returned by the SDK (already bounded by daemon truncation flags).
-- `command` is the argv after target substitution? Store both: `command` = base argv before substitution, and add `resolvedCommand` per shard? Keep schema simple: top-level `command` = user command argv; each shard has `targets` and the env makes it clear. Document that.
+- Top-level `command` is the user command argv before substitution. Each shard also includes `resolvedCommand`: the argv after target substitution (and shell quoting when `--shell` is used). Document that `resolvedCommand` aids reproduction and future tooling.
 - Write `--output`/`--summary-json` atomically: write to `file + ".tmp-" + pid` in the same directory, then rename.
 
 ### 8.2 Text reporter
@@ -423,18 +451,21 @@ For a single shard, summary is one line. Exit code is the only machine contract;
 
 ```text
 sdk/typescript/src/
-  cli.ts                          # thin entry: calls cli/main.ts (from Phase 4 WP 4.1)
+  cli.ts                          # single-file CLI; add "test" case to dispatch + help
   cli/
-    test.ts                       # parse flags, call testing runner, map exit codes
-    args.ts                       # shared flag parsing helpers (from Phase 4)
+    mcp.ts                        # already exists (Phase 2); sb mcp adapter
+    test.ts                       # parse flags, call testing runner, map exit codes (new)
   testing/
     types.ts                      # TestTarget, ShardPlan, ShardResult, TestReport
     discover.ts                   # walker, glob matcher, presets, validation
     plan.ts                       # planShards, target argv expansion
-    wrappers.ts                   # buildCommandProgram per runtime
-    runner.ts                     # runTestSuite orchestration, cleanup, signals
+    wrappers.ts                   # buildCommandProgram per runtime (stable exports)
+    runner.ts                     # runTestSuite orchestration, cleanup, signals (no CLI side effects)
     reporters.ts                  # text, json, junit renderers, atomic write
     env.ts                        # reserved env vars, shard env builder
+    policy-adapter.ts             # optional: bridge to MCP policy module for path/volume checks
+    reporter-adapter.ts           # optional: per-test reporter adapter interface (v1 shard-level)
+  testing/index.ts                # public library entry for runTestSuite (no CLI side effects)
 sdk/typescript/test/
   testing-discover.test.ts
   testing-plan.test.ts
@@ -461,8 +492,8 @@ Inject the shard executor (`runShard`) for unit tests so runner tests do not nee
 | Day | Tasks | Output |
 |---|---|---|
 | 1 | WP 1.1 types + target discovery (glob matcher, presets, exclusions, validation, tests). | `discover.ts` + tests pass. |
-| 2 | WP 1.2 wrapper generator for Node, Python, Bash; unit tests for quoting and exit code conventions. | Wrapper tests pass. |
-| 3 | WP 1.3 remaining wrappers (Ruby, PHP, Go, Rust, Java) and live wrapper smoke where runtimes exist. | All runtime wrapper tests pass. |
+| 2 | WP 1.2 wrappers already exist (MCP); add sb test shell-line quoting helper and unit tests for quoting and exit code conventions; verify no MCP regressions. | Wrapper tests pass. |
+| 3 | WP 1.3 live wrapper smoke where runtimes exist; keep MCP command-mode tests green. | All runtime wrapper tests pass. |
 | 4 | WP 1.4 shard planner, target argv expansion, env builder, `sb test` flag parsing and help. | Plan/discovery/CLI unit tests pass. |
 | 5 | WP 1.5 single sandbox runner, text and JSON reporters, `--output`, `--summary-json`, cleanup. | `sb test -w examples/task-cli -- node --test` passes live. |
 | 6 | WP 1.6 parallel scheduler, `--fail-fast`, prefixed streaming, timeouts, signal cleanup. | `--shards 4` passes, fails, and cancels cleanly. |
@@ -472,7 +503,7 @@ Inject the shard executor (`runShard`) for unit tests so runner tests do not nee
 Task dependencies:
 
 - 1.1 → 1.4 → 1.5 → 1.6 → 1.7 → 1.8.
-- 1.2/1.3 can run parallel to 1.1 once the `CommandSpec` API is fixed.
+- 1.2/1.3 can run parallel to 1.1; keep the existing wrapper exports stable (no `CommandSpec` API).
 - 1.5 needs the CLI refactor entry from Phase 4 WP 4.1; if that is not ready, add the `test` case in the current `cli.ts` and move it later.
 
 ---
@@ -503,7 +534,7 @@ Command resolution:
 - Embedded `{targets}` without `--shell` is rejected; with `--shell` it is quoted.
 - `--shell` quotes args and targets so spaces, `'`, `"`, `$()`, backticks, semicolons, and newlines stay inside the child argv. Verify by testing against a local fake command in unit tests or by inspecting the generated shell script.
 
-Wrappers:
+Wrappers (reuse existing `mcp-command.test.ts`; add sb test cases):
 
 - For each runtime, generated wrapper compiles/runs if the runtime is present locally; skip test with a clear message if absent.
 - Exit code 0, custom exit code (for example 7), missing command (127), argument with special characters prints exact argv from child.
@@ -578,6 +609,7 @@ macOS:
 | Risk | Mitigation |
 |---|---|
 | Wrapper code allows command injection on the host | Never run a host shell. Generate wrapper code with tested literal encoders. `--shell` only runs `/bin/sh` inside the sandbox. Add hostile-argument tests for every runtime. |
+| Phase 1 changes break MCP command mode | Phase 2 is done and imports `buildCommandProgram`, `parseShellWords`, `normalizeRuntimeName`. Keep those signatures stable; add new helpers additively; run `mcp-command` and `mcp-tools` tests after any wrapper edit. |
 | Runtime wrapper differs from daemon runtime resolution | Use the same runtime names as the daemon. Wrapper is executed by the daemon runtime itself; command lookup happens with the sandbox `PATH`. Live-test each installed runtime. |
 | Parallel shards multiply memory and CPU | Document `N × limits`; validate limits; warn when limits are high. Users can lower `--memory-mib` per shard. |
 | Shared volumes race between shards | Print a warning for read-write volumes with `--shards > 1`; document read-only volumes for parallel runs. |
@@ -587,6 +619,7 @@ macOS:
 | Node 20 lacks modern glob APIs | Small documented glob subset in our own walker; unit tests; no new runtime dependencies. |
 | JUnit consumers expect per-test cases | Document shard-level JUnit granularity in `docs/testing.md`; per-test adapters are a follow-up after v1. |
 | Windows path differences | Use SDK path mapping for workspace and volumes; live test through the Windows launcher with Windows temp paths. |
+| Local timing cache becomes stale or leaks paths | Make the cache optional and gitignored; store only durations and target counts; ignore cache read errors. |
 
 ---
 
@@ -602,6 +635,6 @@ macOS:
 ## 14. Handoff to later phases
 
 - Phase 3 (GitHub Action) invokes `sb test` with `--shards`, `--reporter`, `--output`, and `--summary-json`. Keep the JSON schema and exit codes stable from this phase onward.
-- Phase 2 (MCP) does not call `sb test` directly; it may link to `docs/testing.md`.
+- Phase 2 (MCP) is complete and already uses `src/testing/wrappers.ts` for command mode. Keep `buildCommandProgram(runtime, argv)`, `parseShellWords`, and `normalizeRuntimeName` exports stable; if `sb test` needs new helpers, add them without changing these signatures.
 - Phase 4 docs and CI dogfooding use the live commands and acceptance cases from this document.
 - If test-level JUnit is requested later, add an adapter layer without changing schema version 1 fields.

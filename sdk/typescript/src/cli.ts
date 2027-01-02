@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import process from "node:process";
 import { callDaemon, resolveEndpoint } from "./client.js";
 import { mcpCommand } from "./cli/mcp.js";
+import { testCommand } from "./cli/test.js";
 import { SandboxError } from "./errors.js";
 import { Sandbox } from "./sandbox.js";
 import { VERSION } from "./version.js";
@@ -12,6 +13,7 @@ const HELP = `sb - client for the local sandbox-engine daemon
 Usage:
   sb run [options] [code...]
   sb ping [--endpoint URL] [--token TOKEN] [--socket PATH]
+  sb test [options] [--] <command...>
   sb mcp [options]
   sb help
 
@@ -37,6 +39,8 @@ Examples:
   sb run -w . -r bash --commit "printf 'x\\n' > out.txt"
   echo "print(6 * 7)" | sb run -w . -r python
   sb ping --endpoint tcp://127.0.0.1:7522 --token testtoken
+  sb test -w . --shards 4 --reporter json --output sb-report.json -- node --test
+  sb test -w . --files "tests/test_*.py" -- pytest {targets}
   sb mcp --root /abs/projects --auto-start   (run sandbox-mcp --help for MCP options)
 `;
 
@@ -292,6 +296,7 @@ async function dispatch(argv: string[]): Promise<number> {
     return 0;
   }
   if (first === "ping") return await pingCommand(argv.slice(1));
+  if (first === "test") return await testCommand(argv.slice(1));
   if (first === "mcp") return await mcpCommand(argv.slice(1));
   const rest = first === "run" ? argv.slice(1) : argv;
   return await runCommand(rest);

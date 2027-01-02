@@ -75,9 +75,22 @@ sb run --workspace . --runtime bash --commit "printf 'x\n' > out.txt"
 echo "print(6 * 7)" | sb run --workspace . --runtime python
 sb run --workspace ./proj --runtime node --json "console.log('hi')"
 sb ping --endpoint tcp://127.0.0.1:7522 --token "$SANDBOX_ENGINE_TOKEN"
+sb test --workspace . --shards 4 -- node --test
 ```
 
 `sb run` reads code from `-c/--code`, `--file PATH`, positional arguments, or stdin. It writes runtime stdout and stderr through. Changes are discarded by default; `--commit` applies them. `--json` prints `{ "run": ..., "commit": ... }` with `commit: null` on discard. The process exits with the runtime exit code, or 2 for a client or daemon error. Options: `--workspace/-w`, `--runtime/-r`, `--cwd`, `--timeout-ms`, `--memory-mib`, `--cpu`, `--endpoint`, `--token`, `--socket`, `--quiet/-q`. Run `sb help` for the full list.
+
+### `sb test`
+
+`sb test` runs test files in parallel sandboxes. It discovers Node and Python tests (or uses repeatable `--files GLOB`), splits targets across `--shards N`, sets `SB_SHARD_INDEX`, `SB_SHARD_TOTAL`, and `SB_TEST_TARGETS`, and writes text, JSON, or JUnit reports. Tests never commit host changes.
+
+```bash
+sb test --workspace . -- node --test
+sb test --workspace . --shards 4 --reporter json --output sb-report.json -- node --test
+sb test --workspace . --files "tests/test_*.py" -- pytest {targets}
+```
+
+Key options: `--shards`, `--max-parallel`, `--fail-fast`, `--retry`, `--only-failed FILE`, `--timeout-ms`, `--reporter text|json|junit`, `--output FILE`, `--summary-json FILE`, `--dry-run`, `--plan-json FILE`. Run `sb test --help` for all options. Full reference: [docs/testing.md](../../docs/testing.md).
 
 From Git Bash on Windows, prefix `MSYS_NO_PATHCONV=1` when you pass a WSL-style path (for example `/tmp/sb-ws`), or pass a Windows drive path like `D:\proj\app`.
 

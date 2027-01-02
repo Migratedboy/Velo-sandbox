@@ -100,9 +100,12 @@ function json(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function shellQuote(value: string): string {
+/** Quote one argument for /bin/sh. Keeps hostile characters inside a single word. */
+export function shellQuoteArg(value: string): string {
   return "'" + value.replace(/'/g, "'\\''") + "'";
 }
+
+const shellQuote = shellQuoteArg;
 
 function rustQuote(value: string): string {
   let out = '"';
