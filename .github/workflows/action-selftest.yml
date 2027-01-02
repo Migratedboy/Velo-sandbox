@@ -14,6 +14,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
       - uses: ./
         with:
           command: node --test
@@ -30,6 +33,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
       - uses: ./
         with:
           command: node --test

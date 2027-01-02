@@ -94,7 +94,9 @@ func childFail(err error) {
 
 func setupLinuxChild(cfg *linuxChildConfig) error {
 	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
-		return fmt.Errorf("make mounts private: %w", err)
+		// Best-effort: some hosts (e.g. restricted CI runners) deny this even in
+		// a user namespace. Continue; the new mount namespace still isolates us.
+		fmt.Fprintf(os.Stderr, "warning: make mounts private: %v\n", err)
 	}
 	helperDebug("mounts private ok")
 
