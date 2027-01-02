@@ -9,6 +9,9 @@ on:
 jobs:
   linux-pass:
     runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+      options: --privileged
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
