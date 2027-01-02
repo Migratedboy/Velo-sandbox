@@ -158,6 +158,7 @@ async function installNormal(inputs) {
   const npm = spawnSync(npmCmd, ["install", "--prefix", npmDir, "--no-save", "--ignore-scripts", `nimpbox@${versionNoV}`], {
     stdio: "pipe",
     encoding: "utf8",
+    shell: process.platform === "win32",
   });
   if (npm.status !== 0) throw new Error(`npm install failed: ${npm.stderr || npm.stdout}`);
   const cliJs = path.join(npmDir, "node_modules", "nimpbox", "dist", "cli.js");
@@ -173,16 +174,16 @@ async function installLocal(inputs) {
   const repoRoot = GITHUB_WORKSPACE;
   const daemonName = process.platform === "win32" ? "sandboxd.exe" : "sandboxd";
   const daemonPath = path.join(inputs.tempDir, daemonName);
-  const build = spawnSync("go", ["build", "-o", daemonPath, "./cmd/sandboxd"], { cwd: repoRoot, stdio: "pipe", encoding: "utf8" });
+  const build = spawnSync("go", ["build", "-buildvcs=false", "-o", daemonPath, "./cmd/sandboxd"], { cwd: repoRoot, stdio: "pipe", encoding: "utf8" });
   if (build.status !== 0) throw new Error(`go build failed: ${build.stderr || build.stdout}`);
   await fsp.chmod(daemonPath, 0o755);
   let cliJs = path.join(repoRoot, "sdk", "typescript", "dist", "cli.js");
   if (!fs.existsSync(cliJs)) {
     const sdkDir = path.join(repoRoot, "sdk", "typescript");
     const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
-    const npmInstall = spawnSync(npmCmd, ["install"], { cwd: sdkDir, stdio: "pipe", encoding: "utf8" });
+    const npmInstall = spawnSync(npmCmd, ["install"], { cwd: sdkDir, stdio: "pipe", encoding: "utf8", shell: process.platform === "win32" });
     if (npmInstall.status !== 0) throw new Error(`npm install (sdk) failed: ${npmInstall.stderr}`);
-    const buildSdk = spawnSync(npmCmd, ["run", "build"], { cwd: sdkDir, stdio: "pipe", encoding: "utf8" });
+    const buildSdk = spawnSync(npmCmd, ["run", "build"], { cwd: sdkDir, stdio: "pipe", encoding: "utf8", shell: process.platform === "win32" });
     if (buildSdk.status !== 0) throw new Error(`sdk build failed: ${buildSdk.stderr}`);
   }
   if (!fs.existsSync(cliJs)) throw new Error("CLI entry not found");
