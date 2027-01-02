@@ -34,6 +34,7 @@ Local, zero-config, ephemeral sandbox engine for AI coding agents. The core daem
 
 ## Documentation
 
+- [Features (complete list)](docs/features.md)
 - [TypeScript SDK](sdk/typescript/README.md)
 - [Python SDK](sdk/python/README.md)
 - [Parallel test runner (`sb test`)](docs/testing.md)
