@@ -90,7 +90,7 @@ sb test --workspace . --shards 4 --reporter json --output sb-report.json -- node
 sb test --workspace . --files "tests/test_*.py" -- pytest {targets}
 ```
 
-Key options: `--shards`, `--max-parallel`, `--fail-fast`, `--retry`, `--only-failed FILE`, `--timeout-ms`, `--reporter text|json|junit`, `--output FILE`, `--summary-json FILE`, `--dry-run`, `--plan-json FILE`. Run `sb test --help` for all options. Full reference: [docs/testing.md](../../docs/testing.md).
+Key options: `--shards`, `--max-parallel`, `--fail-fast`, `--retry`, `--only-failed FILE`, `--timeout-ms`, `--reporter text|json|junit`, `--output FILE`, `--summary-json FILE`, `--dry-run`, `--plan-json FILE`, `--root DIR`, `--read-only`, `--allow-volume`, `--allow-network`. Run `sb test --help` for all options. Full reference: [docs/testing.md](../../docs/testing.md).
 
 From Git Bash on Windows, prefix `MSYS_NO_PATHCONV=1` when you pass a WSL-style path (for example `/tmp/sb-ws`), or pass a Windows drive path like `D:\proj\app`.
 

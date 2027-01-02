@@ -16,7 +16,11 @@ sb test -w . --shards 4 --reporter junit --output junit.xml -- node --test
 
 | Option | Default | Meaning |
 |---|---|---|
-| `-w, --workspace DIR` | current directory | Host workspace. Translated on Windows by the SDK. |
+| `-w, --workspace DIR` | current directory | Host workspace. Translated on Windows by the SDK. Must resolve under an allowed root. |
+| `--root DIR` | derived from inputs | Repeatable allowed root for the workspace and volume host paths. Resolved with `realpath`. Defaults to roots derived from the workspace and volume hosts when omitted. |
+| `--read-only` | off | Block writable volume mounts. |
+| `--allow-volume` | off | Allow `--volume` mounts. Host paths must be under an allowed root. |
+| `--allow-network` | off | Allow `--network-allow` entries. |
 | `-r, --runtime NAME` | `node` | Runtime for the wrapper program. All built-in runtimes are supported. |
 | `--cwd DIR` | `.` | Working directory inside the workspace. |
 | `--shards N` | `1` | Shard count, 1–64, or `auto`. `auto` picks from CPU and memory. |
@@ -172,6 +176,19 @@ Text mode streams child output and prints a summary:
 ### JUnit
 
 JUnit v1 reports shard-level results: one `<testsuite>` and one `<testcase>` per shard. Per-test adapters are planned after v1. XML escapes `& < > " '` and strips invalid control characters. Failure text is capped at 64 KiB with a truncation marker.
+
+## Policy and roots
+
+`sb test` reuses the MCP policy checks. Roots are resolved with `realpath` and containment is checked after symlink resolution.
+
+- `--root DIR` (repeatable) sets the allowed roots. When omitted, roots are derived from the workspace and volume host paths so existing runs keep working.
+- The workspace must resolve to a directory under an allowed root. A path outside the roots returns `POLICY_DENIED`.
+- `--volume` requires `--allow-volume`. Each volume host path must resolve to a directory under an allowed root. The sandbox path must be relative and must not contain `..` or be the workspace root (`.`).
+- Writable volumes are rejected when `--read-only` is set. Read-only volumes (`:ro`) are still allowed.
+- `--network-allow` requires `--allow-network`. Each entry must be a non-empty string of at most 255 characters.
+- `--read-only` blocks writable volume mounts. It does not block sandbox writes in the overlay or `sandbox_kill`.
+
+Denials use the `POLICY_DENIED` and `INVALID_REQUEST` codes and are printed as `sb test: <code>: <message>`.
 
 ## Windows notes
 
