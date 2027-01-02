@@ -1,0 +1,19 @@
+name: Normal mode test
+on: workflow_dispatch
+jobs:
+  linux-normal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: ./
+        with:
+          command: node --test
+          workspace: examples/task-cli
+          shards: 2
+          report: junit
+          report-path: sb-report.xml
+          use-local: "false"
+          version: "0.2.1"
