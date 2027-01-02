@@ -6,7 +6,7 @@ import { Sandbox } from "../sandbox.js";
 import { CommandBuildError, buildCommandProgram, normalizeRuntimeName } from "../testing/wrappers.js";
 import { discoverTargets, normalizePattern, compareByteOrder, TestingError } from "../testing/discover.js";
 import { buildCliPolicy } from "../testing/policy-adapter.js";
-import { resolveWorkspace, validateVolumes } from "../mcp/policy.js";
+import { resolveWorkspace, validateVolumes, validateNetworkAllow } from "../mcp/policy.js";
 import { McpToolError } from "../mcp/policy.js";
 import { planShards, validateShards } from "../testing/plan.js";
 import { isReservedEnvName, parseEnvAssignments, ENV_NAME } from "../testing/env.js";
@@ -21,6 +21,10 @@ Usage:
 
 Options:
   -w, --workspace DIR       Host workspace (default: current directory)
+      --root DIR            Allowed workspace/volume root; repeatable (default: derived from inputs)
+      --read-only           Block writable volume mounts
+      --allow-network       Allow --network-allow entries
+      --allow-volume        Allow --volume mounts
   -r, --runtime NAME        Runtime for the wrapper (default: node)
       --cwd DIR             Working directory inside the workspace (default: .)
       --shards N            Parallel shard count, 1-64, or "auto" (default: 1)
@@ -63,6 +67,10 @@ class TestCliError extends Error {}
 
 interface ParsedTestArgs {
   workspace?: string;
+  roots: string[];
+  readOnly: boolean;
+  allowNetwork: boolean;
+  allowVolume: boolean;
   runtime: string;
   cwd: string;
   shards?: number;
@@ -154,6 +162,10 @@ function parseVolume(raw: string): { hostPath: string; sandboxPath: string; read
 
 function parseTestArgs(argv: string[]): ParsedTestArgs {
   const opts: ParsedTestArgs = {
+    roots: [],
+    readOnly: false,
+    allowNetwork: false,
+    allowVolume: false,
     runtime: "node",
     cwd: ".",
     explicitShards: false,
@@ -207,6 +219,21 @@ function parseTestArgs(argv: string[]): ParsedTestArgs {
       case "-w":
       case "--workspace":
         opts.workspace = takeValue();
+        break;
+      case "--root":
+        opts.roots.push(takeValue());
+        break;
+      case "--read-only":
+        rejectInline();
+        opts.readOnly = true;
+        break;
+      case "--allow-network":
+        rejectInline();
+        opts.allowNetwork = true;
+        break;
+      case "--allow-volume":
+        rejectInline();
+        opts.allowVolume = true;
         break;
       case "-r":
       case "--runtime":
@@ -435,7 +462,18 @@ export async function testCommand(argv: string[]): Promise<number> {
     for (const pattern of opts.files) normalizePattern(pattern);
 
     const workspaceInput = opts.workspace ?? process.cwd();
-    const policy = buildCliPolicy([workspaceInput, ...opts.volumes.map((volume) => volume.hostPath)]);
+    let policy;
+    try {
+      policy = buildCliPolicy({
+        roots: opts.roots,
+        inputs: [workspaceInput, ...opts.volumes.map((volume) => volume.hostPath)],
+        readOnly: opts.readOnly,
+        allowNetwork: opts.allowNetwork,
+        allowVolume: opts.allowVolume,
+      });
+    } catch (err) {
+      throw new TestCliError(err instanceof Error ? err.message : String(err));
+    }
     let workspace: string;
     try {
       workspace = resolveWorkspace(policy, workspaceInput);
@@ -445,6 +483,12 @@ export async function testCommand(argv: string[]): Promise<number> {
     try {
       const validated = validateVolumes(policy, opts.volumes);
       if (validated) opts.volumes = validated;
+    } catch (err) {
+      throw new TestCliError(err instanceof McpToolError ? `${err.code}: ${err.message}` : String(err));
+    }
+    try {
+      const validatedNetwork = validateNetworkAllow(policy, opts.networkAllow);
+      opts.networkAllow = validatedNetwork ?? [];
     } catch (err) {
       throw new TestCliError(err instanceof McpToolError ? `${err.code}: ${err.message}` : String(err));
     }

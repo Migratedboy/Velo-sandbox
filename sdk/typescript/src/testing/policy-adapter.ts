@@ -1,6 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import { UsageError } from "../mcp/options.js";
 import type { Policy } from "../mcp/types.js";
+
+export interface CliPolicyOverrides {
+  inputs?: string[];
+  roots?: string[];
+  readOnly?: boolean;
+  allowNetwork?: boolean;
+  allowVolume?: boolean;
+}
 
 /** Filesystem roots for the given host paths, so validation stays permissive but realpaths still resolve. */
 export function filesystemRoots(inputs: string[]): string[] {
@@ -23,20 +32,61 @@ export function filesystemRoots(inputs: string[]): string[] {
   });
 }
 
+function resolveRoots(rawRoots: string[]): string[] {
+  const roots: string[] = [];
+  for (const root of rawRoots) {
+    let real: string;
+    try {
+      real = fs.realpathSync(root);
+    } catch {
+      throw new UsageError(`root does not exist: ${root}`);
+    }
+    if (!fs.statSync(real).isDirectory()) throw new UsageError(`root is not a directory: ${root}`);
+    if (!roots.includes(real)) roots.push(real);
+  }
+  return roots;
+}
+
 /**
- * Build a permissive policy for `sb test` that reuses MCP validation logic
- * (realpath resolution, root containment, volume sandbox paths) without
- * imposing MCP's feature flags or allowed-root restrictions.
+ * Build a policy for `sb test` that reuses MCP validation logic.
+ *
+ * Backward compatible: `buildCliPolicy(["/a", "/b"])` treats the array as host
+ * inputs. New callers may pass an options object (or a second overrides arg).
+ * When `--root` values are supplied they become the allowed roots (MCP parity);
+ * otherwise roots are derived from the supplied host inputs to stay permissive.
  */
-export function buildCliPolicy(inputs: string[]): Policy {
-  const roots = filesystemRoots(inputs);
-  const validRoots =
-    roots.length > 0 ? roots : [process.platform === "win32" ? "C:\\" : "/"];
+export function buildCliPolicy(
+  inputOrOptions: string[] | CliPolicyOverrides = [],
+  overrides?: CliPolicyOverrides,
+): Policy {
+  let options: CliPolicyOverrides;
+  if (Array.isArray(inputOrOptions)) {
+    options = { inputs: inputOrOptions, ...(overrides ?? {}) };
+  } else {
+    options = { ...(inputOrOptions ?? {}), ...(overrides ?? {}) };
+  }
+
+  const rawRoots = options.roots && options.roots.length > 0 ? options.roots : undefined;
+  const inputs = options.inputs ?? [];
+  let roots: string[];
+  if (rawRoots) {
+    roots = resolveRoots(rawRoots);
+  } else if (inputs.length > 0) {
+    roots = filesystemRoots(inputs);
+  } else {
+    try {
+      roots = [fs.realpathSync(process.cwd())];
+    } catch {
+      roots = [process.platform === "win32" ? "C:\\" : "/"];
+    }
+  }
+  const finalRoots = roots.length > 0 ? roots : [process.platform === "win32" ? "C:\\" : "/"];
+
   return {
-    roots: validRoots,
-    readOnly: false,
-    allowNetwork: true,
-    allowVolume: true,
+    roots: finalRoots,
+    readOnly: options.readOnly === true,
+    allowNetwork: options.allowNetwork === true,
+    allowVolume: options.allowVolume === true,
     autoStart: false,
     autoStartIdleTTL: 0,
     daemonBin: undefined,
