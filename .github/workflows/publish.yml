@@ -2,10 +2,9 @@ name: Publish
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Version to publish (e.g. 0.1.1)"
-        required: true
+
+permissions:
+  contents: read
 
 jobs:
   publish-npm:
@@ -25,7 +24,7 @@ jobs:
       - name: Publish
         run: |
           cd sdk/typescript
-          npm publish --access public
+          npm publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
