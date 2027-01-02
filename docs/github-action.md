@@ -45,4 +45,7 @@ Secrets are read from environment variables by name. Fork pull requests do not r
 
 ## Runner requirements
 
-Linux runners need unprivileged user namespaces and overlayfs mounts inside a user namespace. Standard GitHub-hosted `ubuntu-latest` runners may deny overlay mounts; use a self-hosted runner or a privileged container in that case. macOS runners use the Seatbelt backend. Windows runners need WSL2 with a Linux distro installed.
+- Linux: requires unprivileged user namespaces and overlayfs mounts inside a user namespace. Standard GitHub-hosted `ubuntu-latest` runners may deny overlay mounts, so use a self-hosted runner or a privileged container.
+- macOS: uses the Seatbelt backend. GitHub-hosted `macos-latest` works.
+- Windows: requires WSL2 with a Linux distro installed. GitHub-hosted `windows-latest` runners do not ship a distro, so the action cannot run there.
+- The action itself is composite and needs Node.js 20 on the runner. GitHub-hosted runners include it; self-hosted runners must install it.
