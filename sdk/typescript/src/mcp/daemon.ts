@@ -40,8 +40,7 @@ export function isLocalEndpoint(endpoint: string): boolean {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
+    setTimeout(resolve, ms);
   });
 }
 
@@ -257,7 +256,6 @@ export class DaemonController implements DaemonLike {
         }
         finish();
       }, 3000);
-      timer.unref?.();
       child.once("exit", finish);
       if (process.platform === "win32" && child.pid) {
         try {
