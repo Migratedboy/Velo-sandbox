@@ -417,7 +417,7 @@ Transport: one request per connection. Frame = 4-byte big-endian length + UTF-8 
 
 // GET_DIFF / COMMIT payload: { "sandboxId": "sb_..." } → { "sandboxId": "...", "files": [...] }
 // KILL payload:             { "sandboxId": "sb_..." } → { "sandboxId": "...", "killed": true }
-// PING payload:             none                      → { "version": "0.2.0", "platform": "linux", "protocol": "sandbox-engine/1" }
+// PING payload:             none                      → { "version": "0.2.1", "platform": "linux", "protocol": "sandbox-engine/1" }
 ```
 
 Session ids are random (`sb_` + 16 hex characters). Unknown sandbox ids return `NOT_FOUND` for diff/commit; `kill()` treats that as already discarded.
