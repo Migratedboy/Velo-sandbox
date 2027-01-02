@@ -322,6 +322,8 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 	elapsed := time.Since(started)
 	if rt.FileBased {
 		w.killAndWait()
+	} else if s.pool != nil {
+		s.pool.Replenish(key)
 	}
 	cleanFileBasedBuildDirs(s.work)
 	if outcome.err != nil {
@@ -334,9 +336,6 @@ func (s *darwinSession) run(ctx context.Context, p protocol.RunPayload, key stri
 	}
 	changes = filterVolumeChanges(changes, s.volumes)
 	diffs := materializeDiffs(changes)
-	if !rt.FileBased {
-		s.pool.Replenish(key)
-	}
 
 	return protocol.RunResult{
 		SandboxID:  s.id,

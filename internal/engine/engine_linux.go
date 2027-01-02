@@ -368,6 +368,10 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 	elapsed := time.Since(started)
 	if rt.FileBased {
 		w.killAndWait()
+	} else if s.pool != nil {
+		// Replenish the warm pool regardless of the run outcome: the worker has
+		// already been consumed and must be replaced to avoid a slow leak.
+		s.pool.Replenish(key)
 	}
 	cleanFileBasedBuildDirs(s.upper)
 	if outcome.err != nil {
@@ -380,9 +384,6 @@ func (s *linuxSession) run(ctx context.Context, p protocol.RunPayload, rt Runtim
 	}
 	changes = filterVolumeChanges(changes, s.volumes)
 	diffs := materializeDiffs(changes)
-	if !rt.FileBased {
-		s.pool.Replenish(key)
-	}
 
 	return protocol.RunResult{
 		SandboxID:  s.id,

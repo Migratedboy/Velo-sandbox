@@ -142,7 +142,19 @@ export class DaemonController implements DaemonLike {
     return process.platform === "win32" ? "sandboxd.exe" : "sandboxd";
   }
 
-  private async startAndWait(): Promise<PingStatus> {
+  private startPromise: Promise<PingStatus> | undefined;
+
+  private startAndWait(): Promise<PingStatus> {
+    if (this.startPromise) return this.startPromise;
+    const promise = this.doStartAndWait();
+    this.startPromise = promise;
+    void promise.finally(() => {
+      if (this.startPromise === promise) this.startPromise = undefined;
+    }).catch(() => undefined);
+    return promise;
+  }
+
+  private async doStartAndWait(): Promise<PingStatus> {
     const bin = this.daemonBinary();
     const args = ["serve", "--listen", this.endpoint, "--idle-ttl", String(this.options.autoStartIdleTTL)];
     this.log(`sandbox-mcp: auto-starting daemon: ${bin} serve --listen ${this.endpoint} --idle-ttl ${this.options.autoStartIdleTTL}`);

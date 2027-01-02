@@ -403,3 +403,16 @@ Update README and `sdk/typescript/README.md` short sections linking to the guide
 
 - Phase 4 owns the release workflow that produces the exact asset names and `SHA256SUMS` consumed here, plus CI dogfooding findings.
 - Phase 5 runs release-install smoke from a separate public repo, verifies checksum failure paths and all hosted runner matrices, and finalizes docs.
+
+## 12. Missing prerequisites and corrections
+
+These items are not fully covered by the plan above but are necessary for Phase 3 to work.
+
+- **Release assets:** normal mode needs the Phase 4 release workflow to publish daemon binaries and `SHA256SUMS`. Until that exists, use `use-local: true`.
+- **Version alignment:** align `protocol.Version` (`0.2.0`), the npm package version (`0.2.1`), and the Python package version (`0.1.0`) before release. The action's version check expects them to match.
+- **Daemon smoke check:** use `sandboxd version`, not `--version`; the daemon has no `--version` flag.
+- **Network allow flag:** when `network-allow` is non-empty, pass `--allow-network` to `sb test` in addition to `--network-allow` entries.
+- **Node version:** require Node 20 or newer on the runner. Add an `actions/setup-node` step or document this requirement.
+- **npm install resilience:** retry `npm install` on network failure, not only binary downloads.
+- **Local test env:** set `GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY` to temp files when running `run.mjs` locally.
+- **npm publish:** normal mode needs the `nimpbox` npm package published before external users can install it.

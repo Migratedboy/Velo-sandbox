@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,6 +28,9 @@ const dialTimeout = 10 * time.Second
 type Server struct {
 	ln        net.Listener
 	allowFile string
+	wg        sync.WaitGroup
+	mu        sync.Mutex
+	conns     map[net.Conn]struct{}
 }
 
 // Start listens on socketPath and serves in the background.
@@ -45,7 +49,7 @@ func Start(socketPath, allowFile string) (*Server, error) {
 }
 
 func newServer(ln net.Listener, allowFile string) *Server {
-	s := &Server{ln: ln, allowFile: allowFile}
+	s := &Server{ln: ln, allowFile: allowFile, conns: make(map[net.Conn]struct{})}
 	go s.serve()
 	return s
 }
@@ -56,13 +60,46 @@ func (s *Server) serve() {
 		if err != nil {
 			return
 		}
-		go s.handle(conn)
+		s.wg.Add(1)
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			s.mu.Lock()
+			s.conns[c] = struct{}{}
+			s.mu.Unlock()
+			defer func() {
+				s.mu.Lock()
+				delete(s.conns, c)
+				s.mu.Unlock()
+			}()
+			s.handle(c)
+		}(conn)
 	}
 }
 
-// Close stops the server and closes the listener.
+// Close stops the server, closes the listener, and waits briefly for
+// in-flight connections to finish. Connections still active after the
+// timeout are force-closed so shutdown cannot hang.
 func (s *Server) Close() error {
-	return s.ln.Close()
+	err := s.ln.Close()
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		s.mu.Lock()
+		for c := range s.conns {
+			_ = c.Close()
+		}
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return err
 }
 
 func readAllow(allowFile string) []string {

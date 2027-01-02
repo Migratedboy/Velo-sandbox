@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	Version         = "0.2.0"
+	Version         = "0.2.1"
 	Protocol        = "sandbox-engine/1"
 	MaxFrameBytes   = 16 << 20
 	OpRun           = "RUN"

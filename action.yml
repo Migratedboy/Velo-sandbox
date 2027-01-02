@@ -1,0 +1,115 @@
+name: Sandbox Engine Test
+description: Run sharded tests inside nimpbox on GitHub Actions
+author: Migratedboy
+branding:
+  icon: box
+  color: blue
+inputs:
+  version:
+    description: Release/npm version.
+    default: latest
+  command:
+    description: Test command line.
+    default: node --test
+  runtime:
+    description: Runtime name passed to sb test.
+    default: node
+  workspace:
+    description: Workspace path.
+    default: .
+  shards:
+    description: Shard count 1-64.
+    default: "1"
+  cwd:
+    description: Relative working directory inside workspace.
+    default: .
+  files:
+    description: Newline-separated target globs.
+    default: ""
+  timeout-ms:
+    description: Per-shard timeout in ms.
+    default: "30000"
+  memory-mib:
+    description: Per-shard memory cap.
+    default: ""
+  cpu:
+    description: Per-shard CPU cap.
+    default: ""
+  network-allow:
+    description: Newline-separated host[:port] entries.
+    default: ""
+  secrets:
+    description: Newline-separated secret names.
+    default: ""
+  env:
+    description: Newline-separated KEY=VALUE pairs.
+    default: ""
+  report:
+    description: junit, json, or text.
+    default: junit
+  report-path:
+    description: Runner path for report.
+    default: sandbox-report.xml
+  allow-degraded-fs:
+    description: Allow degraded FS fallback.
+    default: "false"
+  upload-artifact:
+    description: Upload report and daemon log.
+    default: "true"
+  artifact-name:
+    description: Artifact name.
+    default: sandbox-report
+  use-local:
+    description: Use local checkout instead of release.
+    default: "false"
+outputs:
+  result:
+    description: passed or failed
+    value: ${{ steps.test.outputs.result }}
+  exit-code:
+    description: Exit code
+    value: ${{ steps.test.outputs.exit-code }}
+  report-path:
+    description: Absolute path to report
+    value: ${{ steps.test.outputs.report-path }}
+  daemon-log:
+    description: Path to daemon log
+    value: ${{ steps.test.outputs.daemon-log }}
+runs:
+  using: composite
+  steps:
+    - id: test
+      name: Run tests in sandbox
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_RUNTIME: ${{ inputs.runtime }}
+        INPUT_WORKSPACE: ${{ inputs.workspace }}
+        INPUT_SHARDS: ${{ inputs.shards }}
+        INPUT_CWD: ${{ inputs.cwd }}
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_TIMEOUT_MS: ${{ inputs.timeout-ms }}
+        INPUT_MEMORY_MIB: ${{ inputs.memory-mib }}
+        INPUT_CPU: ${{ inputs.cpu }}
+        INPUT_NETWORK_ALLOW: ${{ inputs.network-allow }}
+        INPUT_SECRETS: ${{ inputs.secrets }}
+        INPUT_ENV: ${{ inputs.env }}
+        INPUT_REPORT: ${{ inputs.report }}
+        INPUT_REPORT_PATH: ${{ inputs.report-path }}
+        INPUT_ALLOW_DEGRADED_FS: ${{ inputs.allow-degraded-fs }}
+        INPUT_UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
+        INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        INPUT_USE_LOCAL: ${{ inputs.use-local }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: node "$GITHUB_ACTION_PATH/action/run.mjs"
+    - name: Upload sandbox test report
+      if: always() && inputs.upload-artifact == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          ${{ steps.test.outputs.report-path }}
+          ${{ steps.test.outputs.daemon-log }}
+        if-no-files-found: warn
+        retention-days: 14
