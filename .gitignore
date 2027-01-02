@@ -14,3 +14,4 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 sdk/python/build/
+sdk/python/dist/
