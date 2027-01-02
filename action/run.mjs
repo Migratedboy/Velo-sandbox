@@ -154,7 +154,8 @@ async function installNormal(inputs) {
   // npm install
   const npmDir = path.join(inputs.tempDir, "npm");
   await fsp.mkdir(npmDir, { recursive: true });
-  const npm = spawnSync("npm", ["install", "--prefix", npmDir, "--no-save", "--ignore-scripts", `nimpbox@${versionNoV}`], {
+  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+  const npm = spawnSync(npmCmd, ["install", "--prefix", npmDir, "--no-save", "--ignore-scripts", `nimpbox@${versionNoV}`], {
     stdio: "pipe",
     encoding: "utf8",
   });
@@ -178,9 +179,10 @@ async function installLocal(inputs) {
   let cliJs = path.join(repoRoot, "sdk", "typescript", "dist", "cli.js");
   if (!fs.existsSync(cliJs)) {
     const sdkDir = path.join(repoRoot, "sdk", "typescript");
-    const npmInstall = spawnSync("npm", ["install"], { cwd: sdkDir, stdio: "pipe", encoding: "utf8" });
+    const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+    const npmInstall = spawnSync(npmCmd, ["install"], { cwd: sdkDir, stdio: "pipe", encoding: "utf8" });
     if (npmInstall.status !== 0) throw new Error(`npm install (sdk) failed: ${npmInstall.stderr}`);
-    const buildSdk = spawnSync("npm", ["run", "build"], { cwd: sdkDir, stdio: "pipe", encoding: "utf8" });
+    const buildSdk = spawnSync(npmCmd, ["run", "build"], { cwd: sdkDir, stdio: "pipe", encoding: "utf8" });
     if (buildSdk.status !== 0) throw new Error(`sdk build failed: ${buildSdk.stderr}`);
   }
   if (!fs.existsSync(cliJs)) throw new Error("CLI entry not found");
