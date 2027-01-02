@@ -195,6 +195,18 @@ async function installLocal(inputs) {
   const build = spawnSync("go", ["build", "-buildvcs=false", "-o", daemonPath, "./cmd/sandboxd"], { cwd: repoRoot, stdio: "pipe", encoding: "utf8" });
   if (build.status !== 0) throw new Error(`go build failed: ${build.stderr || build.stdout}`);
   await fsp.chmod(daemonPath, 0o755);
+  if (process.platform === "win32") {
+    const linuxName = "sandboxd-linux-amd64";
+    const linuxPath = path.join(inputs.tempDir, linuxName);
+    const linuxBuild = spawnSync("go", ["build", "-buildvcs=false", "-o", linuxPath, "./cmd/sandboxd"], {
+      cwd: repoRoot,
+      stdio: "pipe",
+      encoding: "utf8",
+      env: { ...process.env, GOOS: "linux", GOARCH: "amd64" },
+    });
+    if (linuxBuild.status !== 0) throw new Error(`go build (linux) failed: ${linuxBuild.stderr || linuxBuild.stdout}`);
+    await fsp.chmod(linuxPath, 0o755);
+  }
   let cliJs = path.join(repoRoot, "sdk", "typescript", "dist", "cli.js");
   if (!fs.existsSync(cliJs)) {
     const sdkDir = path.join(repoRoot, "sdk", "typescript");
