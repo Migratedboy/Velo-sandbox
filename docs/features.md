@@ -115,7 +115,16 @@ See [docs/mcp.md](mcp.md) and [docs/mcp-clients.md](mcp-clients.md).
 - [security-model.md](security-model.md) – security model and limitations.
 - [performance.md](performance.md) – performance measurements.
 - [testing.md](testing.md) – parallel test runner.
+- [sharding-discovery.md](sharding-discovery.md) – target discovery and sharding.
+- [sharding-env.md](sharding-env.md) – shard environment variables.
+- [sharding-reports.md](sharding-reports.md) – reports.
+- [sharding-policy.md](sharding-policy.md) – policy and roots.
 - [mcp.md](mcp.md) – MCP server.
+- [mcp-policy.md](mcp-policy.md) – policy flags and path checks.
+- [mcp-autostart.md](mcp-autostart.md) – auto-start and shutdown.
+- [mcp-cancellation.md](mcp-cancellation.md) – cancellation.
+- [mcp-sessions.md](mcp-sessions.md) – session ownership.
+- [mcp-progress.md](mcp-progress.md) – structured output and progress.
 - [mcp-clients.md](mcp-clients.md) – MCP client setup.
 - [github-action.md](github-action.md) – GitHub Action.
 
