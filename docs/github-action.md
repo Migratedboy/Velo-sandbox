@@ -45,7 +45,18 @@ Secrets are read from environment variables by name. Fork pull requests do not r
 
 ## Runner requirements
 
-- Linux: requires unprivileged user namespaces and overlayfs mounts inside a user namespace. Standard GitHub-hosted `ubuntu-latest` runners may deny overlay mounts, so use a self-hosted runner or a privileged container.
-- macOS: uses the Seatbelt backend. GitHub-hosted `macos-latest` works.
-- Windows: requires WSL2 with a Linux distro installed. GitHub-hosted `windows-latest` runners do not ship a distro, so the action cannot run there.
-- The action itself is composite and needs Node.js 20 on the runner. GitHub-hosted runners include it; self-hosted runners must install it.
+The action runs the sandbox daemon on the runner. Each operating system has different needs.
+
+- Linux: the daemon mounts an overlay filesystem inside a user namespace. This needs unprivileged user namespaces and overlayfs support. Standard GitHub-hosted `ubuntu-latest` runners may deny the overlay mount. Use a self-hosted Linux runner with these features enabled, or run the job in a privileged container (as the repository self-test does).
+- macOS: the daemon uses the Seatbelt backend. GitHub-hosted `macos-latest` runners work without extra setup.
+- Windows: the daemon runs a Linux build of itself inside WSL2. A Linux distro must be installed and set as the default. GitHub-hosted `windows-latest` runners do not include a distro, so you must install one first (for example, import an Ubuntu rootfs and run `wsl --set-default Ubuntu`). Self-hosted Windows runners with WSL2 and a distro also work.
+- The action is composite and needs Node.js 20 on the runner. GitHub-hosted runners include it. Self-hosted runners must install Node.js 20 before the action runs.
+
+### Tested combinations
+
+| Runner | Mode | Status |
+|---|---|---|
+| `ubuntu-latest` in a privileged `golang:1.23-bookworm` container | use-local and normal | Works |
+| `macos-latest` | use-local and normal | Works |
+| `windows-latest` with an imported Ubuntu WSL2 distro | use-local and normal | Works |
+| `ubuntu-latest` without a privileged container | any | Fails: overlay mount denied |
