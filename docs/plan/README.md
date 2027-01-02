@@ -1,6 +1,6 @@
-# Implementation plan: five phases
+# Implementation plan: six phases
 
-This folder turns the [agent and CI integrations roadmap](../roadmap-agent-ci.md) into five execution-ready phase plans. Each phase plan covers the goal, starting point, exact interfaces, file layout, step-by-step tasks, tests, acceptance gates, risks, and handoff.
+This folder turns the [agent and CI integrations roadmap](../roadmap-agent-ci.md) into six execution-ready phase plans. Each phase plan covers the goal, starting point, exact interfaces, file layout, step-by-step tasks, tests, acceptance gates, risks, and handoff.
 
 | Phase | Plan document | Main outcome | Main dependency |
 |---|---|---|---|
@@ -9,6 +9,7 @@ This folder turns the [agent and CI integrations roadmap](../roadmap-agent-ci.md
 | 3 | [Phase 3 — GitHub Action](phase-3-github-action.md) | Composite `action.yml`, release download with checksums, per-job daemon lifecycle, sharded test run, artifact and summary, fork safety | Phase 1 (`sb test`), Phase 4 release assets (or local-build mode) |
 | 4 | [Phase 4 — Shared work](phase-4-shared-work.md) | CLI refactor, `sb doctor`, release workflow with checksums, docs, CI dogfooding | Runs alongside phases 1–3 |
 | 5 | [Phase 5 — Hardening and v1 release](phase-5-hardening-release.md) | Cross-platform verification, security review, stress and performance checks, version alignment, docs final pass, `v1.0.0` | Phases 1–4 |
+| 6 | [Phase 6 — Security posture and defense-in-depth](phase-6-security-defense-in-depth.md) | Threat model, optional microVM/VM backends, degraded-mode improvements, escape-test matrix | Phases 1–5 |
 
 ## Execution order
 
